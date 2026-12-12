@@ -331,6 +331,11 @@ describe("AdaptiveResolution", () => {
     // Cooldown after "pace" must give the paced cadence a clean window before judging again.
     expect(decisions[1][0] - decisions[0][0]).toBeGreaterThanOrEqual(1700);
   });
+
+  it("ignores sub-10 ms jitter on ultra-fast 240 Hz / unthrottled GPUs without engaging pacing", () => {
+    const monitor = new AdaptiveResolution(1.5, 0.85, true, true);
+    expect(run(monitor, [1.8, 2.2, 3.6, 2.0, 3.8], 10)).toEqual([]);
+  });
 });
 
 describe("FramePacer", () => {

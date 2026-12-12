@@ -290,6 +290,9 @@ export class FramePacer {
   }
 }
 
+/** High-refresh VSync judder only matters once slow frames exceed 10 ms (<100 fps). */
+const JUDDER_MIN_MS = 10;
+
 export type AdaptiveDecision = number | "pace" | "shadows-off" | "downgrade";
 
 /**
@@ -351,7 +354,10 @@ export class AdaptiveResolution {
     const fiftyHz = p10 >= 19.5 && p10 <= 20.8;
     const slow = fiftyHz ? p10 * SLOW_MARGIN : SLOW_MS;
     const highRefreshJudder =
-      this.canPace && !this.paced && p10 < HIGH_REFRESH_FAST_MS && p90 > p10 * JUDDER_RATIO;
+      this.canPace &&
+      !this.paced &&
+      p10 < HIGH_REFRESH_FAST_MS &&
+      p90 > Math.max(JUDDER_MIN_MS, p10 * JUDDER_RATIO);
     if (p90 <= slow && !highRefreshJudder) {
       this.slowAtFloor = 0;
       return null;
