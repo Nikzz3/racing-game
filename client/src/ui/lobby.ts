@@ -228,6 +228,7 @@ export class Lobby {
   private boardMenuOpen = false;
   private roomsDirty = false;
   private leaderboardDirty = false;
+  private cancelIdleBoard: (() => void) | null = null;
   private standingsDirty = false;
   private dailyDirty = false;
   private soundDirty = false;
@@ -950,9 +951,26 @@ export class Lobby {
     this.entries = entries;
     if (this.hidden) {
       this.leaderboardDirty = true;
+      this.scheduleIdleBoardFlush();
       return;
     }
     this.renderBoard();
+  }
+  private scheduleIdleBoardFlush(): void {
+    if (this.cancelIdleBoard !== null) return;
+    const flush = () => {
+      this.cancelIdleBoard = null;
+      if (!this.leaderboardDirty) return;
+      this.leaderboardDirty = false;
+      this.renderBoard();
+    };
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(flush, { timeout: 500 });
+      this.cancelIdleBoard = () => cancelIdleCallback(id);
+    } else {
+      const id = setTimeout(flush, 250);
+      this.cancelIdleBoard = () => clearTimeout(id);
+    }
   }
   getReferenceLap(): ReferenceLap | null {
     if (this.reference === undefined) this.reference = buildReferenceLap(policy);
@@ -1096,6 +1114,8 @@ export class Lobby {
     }
   }
   private flushDirty(): void {
+    this.cancelIdleBoard?.();
+    this.cancelIdleBoard = null;
     if (this.roomsDirty) {
       this.roomsDirty = false;
       this.paintRooms();
