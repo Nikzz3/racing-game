@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { MAX_SPEED_MS, SUNSET_RIDGE, TRACK_DIVISIONS } from "@racing/shared";
+import { MAX_SPEED_MS, nearestCenterline, SUNSET_RIDGE, TRACK_DIVISIONS } from "@racing/shared";
 import { CAR_HALF_LENGTH, CAR_HALF_WIDTH, type CarObstacle } from "./car-collision";
 import { CarPhysics, PHYSICS_STEP, MAX_STEPS_PER_FRAME, MAX_ACCUMULATED_TIME } from "./physics";
 import type { CarInput } from "./input";
@@ -114,36 +114,61 @@ describe("CarPhysics.advance — fixed-step accumulator", () => {
   });
 
   it("runs at most MAX_STEPS_PER_FRAME steps per call and carries the rest", () => {
-    // 0.4 s demands 48 fixed steps; one call runs 8 and keeps the remainder.
+    // 0.12 s (= MAX_ACCUMULATED_TIME) demands 14 fixed steps; one call runs 8 and keeps the rest.
     const car = spawned();
-    car.advance(0.4, FULL_THROTTLE);
+    car.advance(MAX_ACCUMULATED_TIME, FULL_THROTTLE);
     const after8 = spawned();
     runSteps(after8, MAX_STEPS_PER_FRAME, FULL_THROTTLE);
     expectSameState(car, after8, 9);
 
-    // An idle frame drains 8 more rather than finding an empty accumulator.
+    // An idle frame drains the remaining carried steps rather than finding an empty accumulator.
     car.advance(0, FULL_THROTTLE);
-    const after16 = spawned();
-    runSteps(after16, 2 * MAX_STEPS_PER_FRAME, FULL_THROTTLE);
-    expectSameState(car, after16, 9);
+    const afterAll = spawned();
+    runSteps(afterAll, Math.floor(MAX_ACCUMULATED_TIME / PHYSICS_STEP), FULL_THROTTLE);
+    expectSameState(car, afterAll, 9);
   });
 
   it("recovers a stall with no lost time up to the backlog cap", () => {
-    // A 0.4 s stall (< MAX_ACCUMULATED_TIME) followed by steady 60 fps frames
+    // A 0.1 s stall (< MAX_ACCUMULATED_TIME) followed by steady 60 fps frames
     // must match feeding the same wall-clock time entirely at 60 fps.
     const dt60 = 1 / 60;
     const followFrames = 120;
     const stalled = spawned();
-    stalled.advance(0.4, FULL_THROTTLE);
+    stalled.advance(0.1, FULL_THROTTLE);
     for (let i = 0; i < followFrames; i++) stalled.advance(dt60, FULL_THROTTLE);
     const smooth = spawned();
-    const smoothFrames = Math.round((0.4 + followFrames * dt60) / dt60);
+    const smoothFrames = Math.round((0.1 + followFrames * dt60) / dt60);
     for (let i = 0; i < smoothFrames; i++) smooth.advance(dt60, FULL_THROTTLE);
-    // Within a one-step FP residual; dropping the owed ~40 steps would leave
-    // the stalled car tens of m/s slower and many metres behind.
     expect(Math.abs(stalled.speed - smooth.speed)).toBeLessThan(1.5);
     expect(Math.abs(stalled.x - smooth.x)).toBeLessThan(1);
     expect(Math.abs(stalled.z - smooth.z)).toBeLessThan(1);
+  });
+
+  it("clears carried backlog on resetAccumulator()", () => {
+    const car = spawned();
+    car.advance(MAX_ACCUMULATED_TIME, FULL_THROTTLE);
+    expect(car.backlog).toBeGreaterThan(0);
+    car.resetAccumulator();
+    expect(car.backlog).toBe(0);
+  });
+
+  it("matches full-scan nearestCenterline bit-identically with hintIndex and out reuse", () => {
+    const samples = SUNSET_RIDGE.samples;
+    const out = { index: -1, dist: -1 };
+    for (let i = 0; i < samples.length; i += 7) {
+      const s = samples[i];
+      const x = s.x - s.dirZ * 4;
+      const z = s.z + s.dirX * 4;
+      const full = nearestCenterline(x, z, samples);
+      const hinted = nearestCenterline(x, z, samples, (i + 5) % samples.length, out);
+      expect(hinted).toBe(out);
+      expect(hinted.index).toBe(full.index);
+      expect(hinted.dist).toBe(full.dist);
+      // Far hint triggers full-scan fallback with exact parity.
+      const fallback = nearestCenterline(x, z, samples, (i + 200) % samples.length, out);
+      expect(fallback.index).toBe(full.index);
+      expect(fallback.dist).toBe(full.dist);
+    }
   });
 
   it("drops backlog beyond MAX_ACCUMULATED_TIME", () => {

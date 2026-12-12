@@ -41,7 +41,7 @@ function framePose([, x, z, heading, speed]: ReplayFrame, out: Pose): Pose {
 }
 
 /** Sample a sorted recording in logarithmic time, clamped to its endpoints. */
-export function interpolatePose(frames: ReplayFrame[], t: number): Pose {
+export function interpolatePose(frames: ReplayFrame[], t: number, out?: Pose): Pose {
   if (frames.length === 0) throw new Error("interpolatePose: frames must not be empty");
 
   let lower = 0;
@@ -55,6 +55,6 @@ export function interpolatePose(frames: ReplayFrame[], t: number): Pose {
   const from = frames[lower];
   const to = frames[Math.min(lower + 1, frames.length - 1)];
   const amount = to[0] > from[0] ? Math.max(0, Math.min(1, (t - from[0]) / (to[0] - from[0]))) : 0;
-  // Only the returned pose is new: callers may keep it.
-  return lerpPose(framePose(from, fromFrame), framePose(to, toFrame), amount);
+  // Without `out` the returned pose is new so callers may keep it.
+  return lerpPose(framePose(from, fromFrame), framePose(to, toFrame), amount, out);
 }

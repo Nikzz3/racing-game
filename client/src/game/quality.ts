@@ -22,16 +22,16 @@ const TIERS: Record<QualityTier, RenderQuality> = {
   high: {
     tier: "high",
     antialias: true,
-    maxPixelRatio: 1.75,
-    minPixelRatio: 1,
+    maxPixelRatio: 1.5,
+    minPixelRatio: 0.85,
     shadows: true,
     anisotropy: 4,
   },
   medium: {
     tier: "medium",
     antialias: false,
-    maxPixelRatio: 1.5,
-    minPixelRatio: 1,
+    maxPixelRatio: 1.25,
+    minPixelRatio: 0.75,
     shadows: true,
     anisotropy: 2,
   },
@@ -39,22 +39,56 @@ const TIERS: Record<QualityTier, RenderQuality> = {
     tier: "low",
     antialias: false,
     maxPixelRatio: 1,
-    minPixelRatio: 0.75,
+    minPixelRatio: 0.7,
     shadows: false,
     anisotropy: 1,
   },
+};
+const MAX_PIXELS: Record<QualityTier, number> = {
+  high: 2_800_000,
+  medium: 1_800_000,
+  low: 1_100_000,
 };
 const ORDER: QualityTier[] = ["low", "medium", "high"];
 const STORAGE_KEY = "racer-quality";
 
 /** The starting tier for a WebGL renderer string (UNMASKED_RENDERER_WEBGL where exposed). */
 export function tierForRenderer(renderer: string): QualityTier {
-  if (/swiftshader|llvmpipe|softpipe|basic render|software/i.test(renderer)) return "low";
-  // Entry-level laptop GeForces and the integrated "Radeon RX Vega N Graphics".
-  if (/geforce (mx|\d+mx)|radeon\S* rx vega \d+ graphics/i.test(renderer)) return "medium";
-  if (/apple (m\d|gpu)|nvidia|geforce|quadro|radeon\S* (rx|pro)\b|\barc\S* [ab]\d/i.test(renderer))
+  if (
+    /swiftshader|llvmpipe|softpipe|lavapipe|nouveau|virgl|svga3d|\bwarp\b|basic render|software/i.test(
+      renderer,
+    )
+  )
+    return "low";
+  // Older Intel integrated graphics struggle to hold 60 fps with shadow maps.
+  if (/intel(?:\(r\))?\s+(?:hd graphics|uhd graphics 6\d\d)\b/i.test(renderer)) return "low";
+  // Entry-level laptop/desktop GeForces and integrated Radeon RX Vega.
+  if (/geforce (?:mx\d*|\d+mx|gt \d+|\d{3,4}m)\b|radeon(?:\s*\(tm\))?\s+rx vega\b/i.test(renderer))
+    return "medium";
+  if (
+    /apple (?:m\d|gpu)|nvidia|geforce|quadro|radeon(?:\s*\(tm\))?\s+(?:rx|pro)\b|\barc(?:\s*\(tm\))?\s+[ab]\d/i.test(
+      renderer,
+    )
+  )
     return "high";
   return "medium";
+}
+
+/**
+ * Effective pixel ratio for a viewport: respects both the tier's DPR cap and
+ * a backing-store pixel budget so fullscreen 4K/Retina laptops stay at 60 fps.
+ */
+export function capPixelRatio(
+  dpr: number,
+  quality: RenderQuality,
+  width: number,
+  height: number,
+): number {
+  const base = Math.min(dpr, quality.maxPixelRatio);
+  const area = width * height;
+  if (!Number.isFinite(area) || area <= 0) return base;
+  const budget = Math.sqrt(MAX_PIXELS[quality.tier] / area);
+  return Math.max(0.5, Math.min(base, Math.round(budget * 100) / 100));
 }
 
 let gpu = "";
@@ -64,10 +98,15 @@ let current: RenderQuality | undefined;
 export function renderQuality(): RenderQuality {
   if (current) return current;
   if (CHEAP_RENDER) return (current = TIERS.low);
+  const cached = cachedQuality();
+  if (cached) {
+    gpu = cached.gpu;
+    console.info(`Render quality: ${cached.tier} (${gpu || "unknown GPU"}, cached)`);
+    return (current = TIERS[cached.tier]);
+  }
   gpu = rendererName();
-  const detected = tierForRenderer(gpu);
-  const saved = savedTier();
-  const tier = saved && ORDER.indexOf(saved) < ORDER.indexOf(detected) ? saved : detected;
+  const tier = tierForRenderer(gpu);
+  saveQuality(gpu, tier);
   console.info(`Render quality: ${tier} (${gpu || "unknown GPU"})`);
   return (current = TIERS[tier]);
 }
@@ -81,23 +120,34 @@ export function downgradeQuality(): void {
   if (!lower) return;
   current = TIERS[lower];
   console.info(`Render quality lowered to ${lower} for the next race`);
+  saveQuality(gpu, lower);
+}
+
+function cachedQuality(): { gpu: string; tier: QualityTier } | null {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ gpu, tier: lower }));
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null") as {
+      gpu?: unknown;
+      tier?: unknown;
+    } | null;
+    if (
+      saved &&
+      typeof saved.gpu === "string" &&
+      typeof saved.tier === "string" &&
+      ORDER.includes(saved.tier as QualityTier)
+    ) {
+      return { gpu: saved.gpu, tier: saved.tier as QualityTier };
+    }
+    return null;
   } catch {
-    // Without storage the downgrade lasts until the page reloads.
+    return null;
   }
 }
 
-/** A downgrade only applies to the GPU it was measured on. */
-function savedTier(): QualityTier | null {
+function saveQuality(gpuName: string, tier: QualityTier): void {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null") as {
-      gpu?: string;
-      tier?: QualityTier;
-    } | null;
-    return saved?.gpu === gpu && saved.tier && ORDER.includes(saved.tier) ? saved.tier : null;
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ gpu: gpuName, tier }));
   } catch {
-    return null;
+    // Without storage the cache/downgrade lasts until the page reloads.
   }
 }
 
@@ -118,32 +168,27 @@ function rendererName(): string {
   return name;
 }
 
-const WARM_UP_MS = 2000;
-const WINDOW_MS = 2000;
-const COOLDOWN_MS = 1000;
+const WARM_UP_MS = 1200;
+const WINDOW_MS = 1200;
+const COOLDOWN_MS = 600;
 /** Longer gaps are a hidden tab or a one-off stall, not a frame rate. */
 const PAUSE_MS = 250;
-/** Below 50 fps for most of a window... */
-const SLOW_MS = 20;
-/**
- * ...or, on a slower display (50 Hz), a frame this much longer than its refresh. The
- * refresh is read off the window's fastest frames, and taken to be at most 50 Hz,
- * so a GPU that never once keeps up cannot pass its own pace off as the display's.
- */
-const SLOW_MARGIN = 1.2;
-const SLOWEST_REFRESH_MS = 20;
+/** Below ~55.5 fps for most of a window (catches 51–55 fps on VRR/high-Hz displays). */
+const SLOW_MS = 18;
 /** Under a 30 fps cap (Chrome's Energy Saver) the typical frame takes two refreshes... */
 const CAPPED_MEDIAN_MS = 36;
 /** ...and hardly any frame is faster, however much the timing jitters. */
 const CAPPED_FAST_MS = 28;
 const STEP = 0.85;
 /** Giving up a tier lasts across races, so it takes this many slow windows in a row at the floor. */
-const FLOOR_WINDOWS = 3;
+const FLOOR_WINDOWS = 2;
+
+export type AdaptiveDecision = number | "shadows-off" | "downgrade";
 
 /**
  * Watches a race's frame pacing, fed every rAF timestamp, and says when to draw
- * fewer pixels: a lower pixel ratio, or "downgrade" once the floor is reached and
- * frames are still slow. It never raises the ratio, so the image does not pump.
+ * fewer pixels: a lower pixel ratio, live "shadows-off" relief once at the floor,
+ * or "downgrade" if frames stay slow. It never raises the ratio, so the image does not pump.
  */
 export class AdaptiveResolution {
   private previous: number | null = null;
@@ -151,15 +196,16 @@ export class AdaptiveResolution {
   private windowStart = 0;
   private intervals: number[] = [];
   private slowAtFloor = 0;
-  private probed = false;
+  private shadowsDisabled = false;
   private finished = false;
 
   constructor(
     private pixelRatio: number,
     private readonly floor: number,
+    private readonly canDisableShadows = false,
   ) {}
 
-  frame(now: number): number | "downgrade" | null {
+  frame(now: number): AdaptiveDecision | null {
     const previous = this.previous;
     this.previous = now;
     if (this.finished) return null;
@@ -169,7 +215,7 @@ export class AdaptiveResolution {
     }
     const interval = now - previous;
     if (interval > PAUSE_MS) {
-      this.intervals = [];
+      this.intervals.length = 0;
       this.resumeAt = Math.max(this.resumeAt, now + COOLDOWN_MS);
     }
     if (now < this.resumeAt) return null;
@@ -177,26 +223,35 @@ export class AdaptiveResolution {
     this.intervals.push(interval);
     if (now - this.windowStart < WINDOW_MS) return null;
     const sorted = this.intervals.sort((a, b) => a - b);
-    this.intervals = [];
-    const p10 = sorted[Math.floor(sorted.length * 0.1)];
-    const median = sorted[Math.floor(sorted.length / 2)];
-    const p90 = sorted[Math.ceil(sorted.length * 0.9) - 1];
-    // A 30 fps cap and a GPU just over a 60 Hz budget look alike: nearly every frame
-    // takes two refreshes. One step tells them apart, since under a cap it changes
-    // nothing; after that a cap is left alone, and it never costs a tier.
-    const capped = p10 >= CAPPED_FAST_MS && median <= CAPPED_MEDIAN_MS;
-    const slow = Math.max(SLOW_MS, Math.min(p10, SLOWEST_REFRESH_MS) * SLOW_MARGIN);
-    if (p90 <= slow || (capped && this.probed)) {
+    const len = sorted.length;
+    const p10 = sorted[Math.floor(len * 0.1)];
+    const median = sorted[Math.floor(len / 2)];
+    const p90 = sorted[Math.ceil(len * 0.9) - 1];
+    this.intervals.length = 0;
+    if (p90 <= SLOW_MS) {
       this.slowAtFloor = 0;
       return null;
     }
-    if (capped) this.probed = true;
+    // A 30 fps cap and a GPU running 18-25 ms under 60 Hz vsync look identical (33.3 ms).
+    // Keep probing down to the floor (and live shadow relief) so a GPU just over budget
+    // can unlock 60 fps; only conclude it is an external 30 fps cap once none of that moves it,
+    // and never permanently downgrade a tier for a cap.
+    const capped = p10 >= CAPPED_FAST_MS && median <= CAPPED_MEDIAN_MS;
     if (this.pixelRatio > this.floor) {
       this.resumeAt = now + COOLDOWN_MS;
       this.pixelRatio = Math.max(this.floor, Math.round(this.pixelRatio * STEP * 100) / 100);
       return this.pixelRatio;
     }
-    if (capped) return null;
+    if (this.canDisableShadows && !this.shadowsDisabled) {
+      this.shadowsDisabled = true;
+      this.resumeAt = now + COOLDOWN_MS;
+      this.slowAtFloor = 0;
+      return "shadows-off";
+    }
+    if (capped) {
+      this.finished = true;
+      return null;
+    }
     if (++this.slowAtFloor < FLOOR_WINDOWS) return null;
     this.finished = true;
     return "downgrade";

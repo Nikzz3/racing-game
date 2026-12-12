@@ -57,4 +57,12 @@ describe("carContact", () => {
       expect(Math.hypot(mine!.nx + theirs!.nx, mine!.nz + theirs!.nz)).toBeCloseTo(0);
     }
   });
+
+  it("writes into a caller-provided out object without allocating", () => {
+    const out = { nx: 0, nz: 0, depth: 0 };
+    const hit = carContact(car(1.5, 0), obstacle(0, 0), out);
+    expect(hit).toBe(out);
+    expect(out.nx).toBeCloseTo(1);
+    expect(out.depth).toBeCloseTo(CAR_HALF_WIDTH * 2 - 1.5);
+  });
 });

@@ -89,6 +89,14 @@ describe("engineLoopLevels", () => {
     expect(levels[2]).toBeCloseTo(Math.SQRT1_2);
     expect(levels[1] ** 2 + levels[2] ** 2).toBeCloseTo(1);
   });
+
+  it("writes into a caller-provided out array when given", () => {
+    const out = [0, 0, 0];
+    const levels = engineLoopLevels(Math.SQRT2 * 2000, loops, out);
+    expect(levels).toBe(out);
+    expect(out[1]).toBeCloseTo(Math.SQRT1_2);
+    expect(out[2]).toBeCloseTo(Math.SQRT1_2);
+  });
 });
 
 describe("apparentThrottle", () => {

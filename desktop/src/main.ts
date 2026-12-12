@@ -1,7 +1,17 @@
-import { app, BrowserWindow, ipcMain, Menu, net, protocol, shell } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  net,
+  powerSaveBlocker,
+  protocol,
+  shell,
+} from "electron";
 // electron-updater is CommonJS; a default import plus destructure is the ESM-safe shape.
 import electronUpdater from "electron-updater";
 import { existsSync, readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -9,6 +19,7 @@ const RELEASES_URL = "https://github.com/Nikzz3/racing-game/releases";
 // Dropped into Contents/Resources by scripts/after-pack.cjs when the macOS bundle
 // was only ad-hoc signed.
 const UNSIGNED_MARKER = "unsigned-build";
+const INITIAL_UPDATE_CHECK_DELAY_MS = 3000;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const APP_SCHEME = "app";
 const APP_ORIGIN = `${APP_SCHEME}://bundle`;
@@ -86,7 +97,9 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 /** Map an app:// request to a file inside clientDir, or null if it escapes or is missing. */
-function resolveBundleFile(requestUrl: string): string | null {
+async function resolveBundleFile(
+  requestUrl: string,
+): Promise<{ file: string; relPosix: string } | null> {
   let pathname: string;
   try {
     pathname = decodeURIComponent(new URL(requestUrl).pathname);
@@ -95,33 +108,81 @@ function resolveBundleFile(requestUrl: string): string | null {
   }
   const file = path.resolve(clientDir, pathname.replace(/^\/+/, "") || "index.html");
   const rel = path.relative(clientDir, file);
-  if (rel.startsWith("..") || path.isAbsolute(rel) || !existsSync(file)) return null;
-  return file;
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  try {
+    const info = await stat(file);
+    if (!info.isFile()) return null;
+  } catch {
+    return null;
+  }
+  return { file, relPosix: rel.replaceAll("\\", "/") };
 }
 
 async function handleAppRequest(request: Request): Promise<Response> {
-  const file = resolveBundleFile(request.url);
-  if (!file)
+  const resolved = await resolveBundleFile(request.url);
+  if (!resolved)
     return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain" } });
+  const { file, relPosix } = resolved;
   const upstream = await net.fetch(pathToFileURL(file).href);
   const headers = new Headers(upstream.headers);
   const ext = path.extname(file).toLowerCase();
   if (MIME_TYPES[ext]) headers.set("Content-Type", MIME_TYPES[ext]);
-  if (ext === ".html") headers.set("Content-Security-Policy", CSP);
+  if (ext === ".html") {
+    headers.set("Content-Security-Policy", CSP);
+    headers.set("Cache-Control", "no-cache");
+  } else if (relPosix.startsWith("assets/")) {
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  } else if (relPosix.startsWith("models/") || relPosix.startsWith("fonts/")) {
+    headers.set("Cache-Control", "public, max-age=3600");
+  }
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
 // Must run before app is ready.
+if (process.platform === "win32") app.commandLine.appendSwitch("force_high_performance_gpu");
+if (process.platform === "linux" && !process.env.GAMESCOPE_WAYLAND_DISPLAY)
+  app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+if (process.platform === "win32" || process.platform === "linux")
+  app.commandLine.appendSwitch("enable-gpu-rasterization");
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
   },
 ]);
+
+// Keep the display awake and macOS App Nap off while a game window is active and focused,
+// so gamepad-only play never dims or throttles mid-race.
+let sleepBlockerId: number | null = null;
+function startSleepBlocker(): void {
+  if (sleepBlockerId !== null && powerSaveBlocker.isStarted(sleepBlockerId)) return;
+  sleepBlockerId = powerSaveBlocker.start("prevent-display-sleep");
+}
+function stopSleepBlocker(): void {
+  if (sleepBlockerId === null) return;
+  if (powerSaveBlocker.isStarted(sleepBlockerId)) powerSaveBlocker.stop(sleepBlockerId);
+  sleepBlockerId = null;
+}
+function syncSleepBlocker(): void {
+  const active = BrowserWindow.getAllWindows().some(
+    (w) => !w.isDestroyed() && w.isVisible() && !w.isMinimized() && w.isFocused(),
+  );
+  if (active) startSleepBlocker();
+  else stopSleepBlocker();
+}
 
 function openExternally(url: string): void {
   if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
 }
+
+let onFirstWindowShown: (() => void) | null = null;
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -139,11 +200,24 @@ function createWindow(): void {
       sandbox: true,
       nodeIntegration: false,
       backgroundThrottling: false,
+      spellcheck: false,
       additionalArguments: [`--server-url=${serverUrl}`, `--app-version=${app.getVersion()}`],
     },
   });
 
-  win.once("ready-to-show", () => win.show());
+  win.once("ready-to-show", () => {
+    win.show();
+    const notify = onFirstWindowShown;
+    onFirstWindowShown = null;
+    notify?.();
+  });
+  win.on("focus", syncSleepBlocker);
+  win.on("show", syncSleepBlocker);
+  win.on("restore", syncSleepBlocker);
+  win.on("blur", syncSleepBlocker);
+  win.on("minimize", syncSleepBlocker);
+  win.on("hide", syncSleepBlocker);
+  win.on("closed", syncSleepBlocker);
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternally(url);
     return { action: "deny" };
@@ -223,12 +297,12 @@ function updateBusy(): boolean {
  * the `error` listener falls back to the same state. Signed mac builds install in
  * place like Windows and Linux.
  */
-function setupAutoUpdater(): void {
+function setupAutoUpdater(): () => void {
   ipcMain.handle("desktop:update:state", () => updateState);
   if (!app.isPackaged) {
     ipcMain.handle("desktop:update:check", () => {});
     ipcMain.handle("desktop:update:install", () => {});
-    return;
+    return () => {};
   }
 
   const canInstallInPlace =
@@ -325,16 +399,22 @@ function setupAutoUpdater(): void {
     }
   });
 
-  // Check right away rather than on a delay: until a check completes the control can
-  // only say "check for updates", and a renderer that loads after the result lands
-  // catches up through `desktop:update:state`.
-  check();
-  setInterval(check, UPDATE_CHECK_INTERVAL_MS).unref();
+  // Defer the initial network check until after the first window is shown so it never
+  // competes with cold startup; IPC handlers are already registered for manual checks.
+  return () => {
+    setTimeout(() => {
+      check();
+      setInterval(check, UPDATE_CHECK_INTERVAL_MS).unref();
+    }, INITIAL_UPDATE_CHECK_DELAY_MS).unref();
+  };
 }
 
 // --- lifecycle --------------------------------------------------------------
 
+app.on("before-quit", stopSleepBlocker);
+
 app.on("window-all-closed", () => {
+  stopSleepBlocker();
   if (process.platform !== "darwin") app.quit();
 });
 
@@ -352,6 +432,6 @@ void app.whenReady().then(() => {
   }
   protocol.handle(APP_SCHEME, handleAppRequest);
   installMenu();
+  onFirstWindowShown = setupAutoUpdater();
   createWindow();
-  setupAutoUpdater();
 });

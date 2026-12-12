@@ -15,9 +15,10 @@ import { decisionAt, type JevRecording } from "./jev-recording";
 import { createScene, disposeWorld, updateSun, snapBehindCar, type SceneBundle } from "./scene";
 import { DrivingCamera } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
-import { interpolatePose } from "./pose-interpolation";
+import { interpolatePose, type Pose } from "./pose-interpolation";
 
 const FINISH_HOLD_MS = 1500;
+const TIME_UPDATE_MS = 50;
 
 /**
  * Jev's decisions beside the replay of a lap Jev drove: the decision in force
@@ -79,11 +80,16 @@ export class ReplayViewer {
   private readonly timeEl: HTMLElement;
   private readonly finishedEl: HTMLElement;
   private readonly jev: JevReplayPanel | null;
+  private readonly totalText: string;
+  private readonly pose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private animationFrame = 0;
   private running = true;
-  private lastFrame: number;
+  private resizePending = false;
+  private previous: number | null = null;
   private playStart: number;
   private finishedAt: number | null = null;
+  private lastTimeText = "";
+  private lastTimeUpdate = Number.NEGATIVE_INFINITY;
   /** When the tab was hidden; playback resumes where it left off, like a race's clock. */
   private hiddenAt: number | null = null;
 
@@ -91,7 +97,7 @@ export class ReplayViewer {
     parent: HTMLElement,
     name: string,
     trackSlug: TrackSlug,
-    private readonly timeMs: number,
+    timeMs: number,
     private readonly frames: ReplayFrame[],
     variant: Variant | undefined,
     private readonly onClose: () => void,
@@ -100,7 +106,8 @@ export class ReplayViewer {
   ) {
     // Validate before allocating a renderer or attaching any DOM nodes.
     if (frames.length === 0) throw new Error("ReplayViewer: frames must not be empty");
-    this.lastFrame = this.playStart = performance.now();
+    this.playStart = performance.now();
+    this.totalText = formatMs(timeMs);
     this.container.style.cssText = "position:absolute;inset:0;";
     parent.append(this.container);
     try {
@@ -129,7 +136,7 @@ export class ReplayViewer {
     `;
     this.overlay.querySelector<HTMLElement>(".replay-name")!.textContent = name;
     this.timeEl = this.overlay.querySelector<HTMLElement>(".replay-time")!;
-    this.timeEl.textContent = `--:--.--- / ${formatMs(timeMs)}`;
+    this.setTimeText(`--:--.--- / ${this.totalText}`);
     this.finishedEl = this.overlay.querySelector<HTMLElement>(".replay-finished")!;
     this.overlay.querySelector(".replay-exit")!.addEventListener("click", () => {
       this.dispose();
@@ -142,12 +149,23 @@ export class ReplayViewer {
     this.animationFrame = requestAnimationFrame(this.frame);
   }
 
+  private setTimeText(text: string): void {
+    if (text === this.lastTimeText) return;
+    this.lastTimeText = text;
+    this.timeEl.textContent = text;
+  }
+
   private onResize = (): void => {
+    this.resizePending = true;
+  };
+
+  private applyResize(): void {
+    this.resizePending = false;
     const { camera, renderer } = this.bundle;
-    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
-  };
+  }
 
   private onVisibility = (): void => {
     if (document.hidden) {
@@ -155,21 +173,24 @@ export class ReplayViewer {
       return;
     }
     if (this.hiddenAt === null) return;
-    const away = performance.now() - this.hiddenAt;
+    const away = Math.max(0, performance.now() - this.hiddenAt);
     this.hiddenAt = null;
+    this.previous = null;
     this.playStart += away;
     if (this.finishedAt !== null) this.finishedAt += away;
   };
 
   private frame = (now: number): void => {
     if (!this.running) return;
-    const dt = Math.max(0, Math.min((now - this.lastFrame) / 1000, 0.05));
-    this.lastFrame = now;
+    if (this.resizePending) this.applyResize();
+    const dt =
+      this.previous === null ? 0 : Math.max(0, Math.min((now - this.previous) / 1000, 0.05));
+    this.previous = now;
     const finalTime = this.frames[this.frames.length - 1][0];
     const elapsed = now - this.playStart;
     if (elapsed >= finalTime) {
       this.applyFrameAt(finalTime, dt);
-      this.timeEl.textContent = `${formatMs(this.timeMs)} / ${formatMs(this.timeMs)}`;
+      this.setTimeText(`${this.totalText} / ${this.totalText}`);
       if (this.finishedAt === null) {
         this.finishedAt = now;
         this.finishedEl.hidden = false;
@@ -178,7 +199,10 @@ export class ReplayViewer {
       }
     } else {
       this.applyFrameAt(elapsed, dt);
-      this.timeEl.textContent = `${formatMs(elapsed)} / ${formatMs(this.timeMs)}`;
+      if (now - this.lastTimeUpdate >= TIME_UPDATE_MS) {
+        this.lastTimeUpdate = now;
+        this.setTimeText(`${formatMs(elapsed)} / ${this.totalText}`);
+      }
     }
     const { x, z } = this.carMesh.position;
     updateSun(this.bundle, x, z);
@@ -189,6 +213,7 @@ export class ReplayViewer {
   private restart(now: number): void {
     this.playStart = now;
     this.finishedAt = null;
+    this.lastTimeUpdate = Number.NEGATIVE_INFINITY;
     this.finishedEl.hidden = true;
     this.jev?.restart();
     this.drivingCamera.reset();
@@ -198,7 +223,7 @@ export class ReplayViewer {
   }
 
   private applyFrameAt(time: number, dt: number): void {
-    const pose = interpolatePose(this.frames, time);
+    const pose = interpolatePose(this.frames, time, this.pose);
     this.carMesh.position.set(pose.x, 0, pose.z);
     this.carMesh.rotation.y = pose.heading;
     animateCar(this.carMesh, pose.speed, 0, dt);
