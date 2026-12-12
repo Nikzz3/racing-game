@@ -13,10 +13,10 @@ import {
 } from "@racing/shared";
 import { Net } from "./net";
 import { Game } from "./game/game";
-import { JEV_LAP } from "./game/jev-lap";
 import type { JevRecording } from "./game/jev-recording";
-import { ReplayViewer } from "./game/replay";
+import type { ReplayViewer } from "./game/replay";
 import { preloadModels } from "./game/models";
+import { CHEAP_RENDER } from "./game/quality";
 import { Sound } from "./game/sound";
 import { SoundSettings } from "./game/sound-settings";
 import { Lobby } from "./ui/lobby";
@@ -52,6 +52,9 @@ export class RacingApp {
   private racePacers: RacePacer[] = [];
   /** The Variant the server holds for this driver, which their own car must match. */
   private variant: Variant | undefined;
+  private assetsReady = false;
+  private assetFailure = false;
+  private garagePrepared = false;
 
   constructor(private readonly root: HTMLElement) {
     this.lobby = new Lobby(
@@ -90,47 +93,81 @@ export class RacingApp {
     });
     const loading = new LoadingScreen(root, () => {
       this.loading = null;
-      this.lobby.paintGarageThumbnails();
+      if (!this.assetsReady || this.joining || this.view) return;
+      this.ensureGarageReady();
     });
     this.loading = loading;
-    let assetFailure = false;
     this.assets = preloadModels((progress) => {
-      assetFailure = progress.phase === "error";
+      this.assetFailure = progress.phase === "error";
       loading.update(progress);
     });
     void this.assets.then(async () => {
+      this.assetsReady = true;
       // Give the opening status a frame before creating GPU resources.
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (this.assetFailure) {
+        if (!this.loading && !this.joining && !this.view) this.ensureGarageReady();
+        return;
+      }
+      if (!this.loading) {
+        if (!this.joining && !this.view) this.ensureGarageReady();
+        return;
+      }
+      const startPlay = () => {
+        // Standings can unlock another car in the Garage while the camera is flying.
+        const gridCar = this.lobby.selectedVariant;
+        loading.play(gridCar, () => {
+          this.enterRoom(
+            {
+              type: "createRoom",
+              roomName: `${this.lobby.playerName}'s race`,
+              track: DEFAULT_TRACK_SLUG,
+              difficulty: DEFAULT_DIFFICULTY,
+            },
+            gridCar,
+          );
+        });
+      };
+      if (this.willPlayIntro()) {
+        // Defer GarageStage until the intro is dismissed to the Garage so "Drive now"
+        // never creates an extra WebGL context behind the flyover.
+        startPlay();
+        return;
+      }
       try {
+        this.garagePrepared = true;
         const garageReady = this.lobby.prepareGarage();
-        if (assetFailure) return;
         if (!garageReady) {
           loading.fail(
             "The 3D garage could not start on this device. You can still choose a car and race.",
           );
           return;
         }
-        // Paint the garage before the film, so skipping never reveals a blank canvas.
-        requestAnimationFrame(() => {
-          // Standings can unlock another car in the Garage while the camera is flying.
-          const gridCar = this.lobby.selectedVariant;
-          loading.play(gridCar, () => {
-            this.enterRoom(
-              {
-                type: "createRoom",
-                roomName: `${this.lobby.playerName}'s race`,
-                track: DEFAULT_TRACK_SLUG,
-                difficulty: DEFAULT_DIFFICULTY,
-              },
-              gridCar,
-            );
-          });
-        });
+        // Paint the garage before dismissing, so uncovering never reveals a blank canvas.
+        requestAnimationFrame(startPlay);
       } catch (error) {
         console.error("Garage could not start", error);
         loading.fail("The garage could not open. Try again or continue without 3D.");
       }
     });
+  }
+  private willPlayIntro(): boolean {
+    return (
+      !CHEAP_RENDER &&
+      typeof window.matchMedia === "function" &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  }
+  private ensureGarageReady(): void {
+    if (!this.garagePrepared) {
+      this.garagePrepared = true;
+      try {
+        this.lobby.prepareGarage();
+      } catch (error) {
+        console.error("Garage could not start", error);
+      }
+    }
+    if (!this.assetFailure) this.lobby.paintGarageThumbnails();
   }
   async start(): Promise<void> {
     const attempt = ++this.connectionAttempt;
@@ -192,6 +229,7 @@ export class RacingApp {
     this.view?.dispose();
     this.view = null;
     this.lobby.show();
+    if (!this.loading && this.assetsReady) this.ensureGarageReady();
   }
   private async receive(message: ServerMessage): Promise<void> {
     switch (message.type) {
@@ -223,12 +261,14 @@ export class RacingApp {
       case "left":
         this.returnToLobby();
         return;
-      case "error":
-        // How the server turns down a createRoom, joinRoom or joinDaily.
-        if (this.joining) this.loading?.dismiss();
+      case "error": {
+        const wasJoining = this.joining;
         this.setJoining(false);
+        // How the server turns down a createRoom, joinRoom or joinDaily.
+        if (wasJoining) this.loading?.dismiss();
         this.showError(message.message);
         return;
+      }
       case "race":
         this.race = message.race;
         if (this.view instanceof Game) this.view.onMessage(message);
@@ -310,6 +350,9 @@ export class RacingApp {
         if (this.view instanceof Game) this.view.onMessage(message);
     }
   }
+  private isReplayStale(revision: number): boolean {
+    return revision !== this.revision || this.joining || this.view instanceof Game;
+  }
   private async openReplay(
     name: string,
     track: TrackSlug,
@@ -317,14 +360,17 @@ export class RacingApp {
     frames: ReplayFrame[],
     variant?: Variant,
     jev?: JevRecording,
+    claimedRevision?: number,
   ): Promise<void> {
     if (this.view instanceof Game || this.joining || frames.length < 2) return;
-    const revision = ++this.revision;
-    this.view?.dispose();
-    this.view = null;
-    await this.assets;
-    if (revision !== this.revision) return;
+    const revision = claimedRevision ?? ++this.revision;
+    if (claimedRevision === undefined) {
+      this.view?.dispose();
+      this.view = null;
+    }
     try {
+      const [, { ReplayViewer }] = await Promise.all([this.assets, import("./game/replay")]);
+      if (this.isReplayStale(revision)) return;
       this.lobby.hide();
       this.view = new ReplayViewer(
         this.root,
@@ -337,6 +383,7 @@ export class RacingApp {
         jev,
       );
     } catch (error) {
+      if (this.isReplayStale(revision)) return;
       console.error("Replay view could not start", error);
       this.returnToLobby();
       this.showError("The replay could not start. Please try again.");
@@ -344,8 +391,30 @@ export class RacingApp {
   }
   /** Replays the bundled Jev Lap in Jev's car, with Jev's decisions alongside. */
   private async openJevLap(): Promise<void> {
-    const lap = JEV_LAP;
-    if (lap) await this.openReplay("Jev", JEV_TRACK, lap.timeMs, lap.frames, JEV_VARIANT, lap);
+    if (this.view instanceof Game || this.joining) return;
+    const revision = ++this.revision;
+    this.view?.dispose();
+    this.view = null;
+    try {
+      const { JEV_LAP } = await import("./game/jev-lap");
+      if (this.isReplayStale(revision)) return;
+      if (JEV_LAP) {
+        await this.openReplay(
+          "Jev",
+          JEV_TRACK,
+          JEV_LAP.timeMs,
+          JEV_LAP.frames,
+          JEV_VARIANT,
+          JEV_LAP,
+          revision,
+        );
+      }
+    } catch (error) {
+      if (this.isReplayStale(revision)) return;
+      console.error("Replay view could not start", error);
+      this.returnToLobby();
+      this.showError("The replay could not start. Please try again.");
+    }
   }
   private showError(message: string, reconnect = false): void {
     this.notice?.remove();

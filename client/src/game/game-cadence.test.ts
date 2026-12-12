@@ -133,25 +133,44 @@ describe("local car render cadence", () => {
 
   it("starts the respawn timeline at the keypress, discarding pre-respawn frame time", () => {
     throttle();
+    tick(0); // First rAF anchors the frame clock.
     tick(1000 / 60);
     const beforeRespawn = carMesh.position.clone();
     respawn();
     const spawn = carMesh.position.clone();
-    tick(1); // A sub-step frame must stay at spawn, never blend from the old lap.
+    expect(beforeRespawn.distanceTo(spawn)).toBeGreaterThan(0);
+    tick(1); // First frame after respawn re-anchors the clock at spawn.
     expect(carMesh.position.distanceTo(spawn)).toBe(0);
     const expectedDistance = beforeRespawn.distanceTo(spawn);
     now += 400; // A long frame before the keypress must not advance the new car.
     respawn();
+    tick(0);
     tick(1000 / 60);
     expect(carMesh.position.distanceTo(spawn)).toBeCloseTo(expectedDistance, 10);
   });
 
-  it("links every Variant's car before the race starts, not when an opponent arrives", () => {
+  it("links every Variant's car once per renderer lifetime, not on every race entry", async () => {
+    // Force a fresh renderer so this test observes first-time precompilation.
+    document.querySelector("canvas")?.dispatchEvent(new Event("webglcontextlost"));
+    game.dispose();
+    vi.mocked(createCarMesh).mockClear();
+    frame = undefined;
+    game = new Game(document.body, new Net(), "local", "Test room", () => {});
+    await vi.waitFor(() => expect(frame).toBeDefined());
     const compiled = vi
       .mocked(createCarMesh)
       .mock.calls.filter(([id]) => id === "compile")
       .map(([, , variant]) => variant);
     expect(compiled).toEqual(expect.arrayContaining([...CAR_VARIANTS]));
+
+    // A second race reusing the same renderer skips rebuilding the 8-car template.
+    vi.mocked(createCarMesh).mockClear();
+    game.dispose();
+    frame = undefined;
+    game = new Game(document.body, new Net(), "local", "Test room", () => {});
+    await vi.waitFor(() => expect(frame).toBeDefined());
+    const recompiled = vi.mocked(createCarMesh).mock.calls.filter(([id]) => id === "compile");
+    expect(recompiled).toHaveLength(0);
   });
 
   it("stops waiting for the shader link once the race is left", async () => {

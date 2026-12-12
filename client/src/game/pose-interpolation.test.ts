@@ -51,4 +51,13 @@ describe("interpolatePose", () => {
     // heading = 3.1 + 0.083 * 0.5 ≈ π
     expect(pose.heading).toBeCloseTo(Math.PI, 4);
   });
+
+  it("writes into a caller-provided out pose when given", () => {
+    const out = { x: 0, z: 0, heading: 0, speed: 0 };
+    const pose = interpolatePose(frames, 150, out);
+    expect(pose).toBe(out);
+    expect(out.x).toBe(20);
+    expect(out.z).toBe(30);
+    expect(out.speed).toBe(7.5);
+  });
 });

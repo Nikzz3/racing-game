@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { browserGamepads, readGamepads, Rumble, type GamepadList } from "./gamepad";
+import { browserGamepads, GamepadPoller, readGamepads, Rumble, type GamepadList } from "./gamepad";
 
 interface PadState {
   mapping?: GamepadMappingType;
@@ -103,6 +103,74 @@ describe("readGamepads", () => {
       pad({ buttons: { 14: 1, [RT]: 1 } }),
     ]);
     expect(reading).toMatchObject({ throttle: 1, steer: 1 });
+  });
+
+  it("reuses a caller-provided output object when given", () => {
+    const out = { throttle: 0, brake: 0, steer: 0, respawn: false };
+    const result = readGamepads([pad({ buttons: { [RT]: 1 } })], out);
+    expect(result).toBe(out);
+    expect(out.throttle).toBe(1);
+    expect(readGamepads([], out)).toBeNull();
+  });
+});
+
+describe("GamepadPoller", () => {
+  it("skips polling when 0 pads are connected and shares one snapshot per frame when connected", () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const fakeWindow = {
+      addEventListener: (type: string, fn: () => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    vi.stubGlobal("window", fakeWindow);
+    try {
+      let current: GamepadList = [];
+      const source = vi.fn(() => current);
+      const poller = new GamepadPoller(source);
+      poller.attach();
+      // Initial check ran once.
+      expect(source).toHaveBeenCalledTimes(1);
+
+      // With 0 connected pads, per-frame reads never invoke source().
+      for (let i = 0; i < 10; i++) {
+        poller.beginFrame();
+        expect(poller.read()).toEqual([]);
+      }
+      expect(source).toHaveBeenCalledTimes(1);
+
+      // Connecting a pad enables polling; multiple reads in one frame share 1 snapshot.
+      const connectedPad = pad({ buttons: { [RT]: 1 } });
+      current = [connectedPad];
+      listeners.get("gamepadconnected")?.forEach((fn) => fn());
+      source.mockClear();
+      poller.beginFrame();
+      const first = poller.read();
+      const second = poller.read();
+      expect(first).toBe(second);
+      expect(source).toHaveBeenCalledTimes(1);
+
+      // Next frame refreshes snapshot once.
+      poller.beginFrame();
+      poller.read();
+      expect(source).toHaveBeenCalledTimes(2);
+
+      // Disconnecting stops polling again.
+      current = [];
+      listeners.get("gamepaddisconnected")?.forEach((fn) => fn());
+      source.mockClear();
+      poller.beginFrame();
+      expect(poller.read()).toEqual([]);
+      expect(source).not.toHaveBeenCalled();
+
+      poller.detach();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

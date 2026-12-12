@@ -179,6 +179,24 @@ describe("touch driving controls", () => {
     expect(controls!.read()).toEqual(NEUTRAL);
   });
 
+  it("caches slider layout on pointerdown so pointermove never forces layout, and invalidates on resize", () => {
+    const { steer } = setup();
+    const rectSpy = vi.mocked(steer.getBoundingClientRect);
+    rectSpy.mockClear();
+
+    pointer(steer, "pointerdown", 1, 100);
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+
+    pointer(steer, "pointermove", 1, 150);
+    pointer(steer, "pointermove", 1, 250);
+    pointer(steer, "pointermove", 1, 300);
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(new Event("resize"));
+    pointer(steer, "pointermove", 1, 200);
+    expect(rectSpy).toHaveBeenCalledTimes(2);
+  });
+
   it("removes its DOM and stops listening when disposed", () => {
     const { gas } = setup();
     controls!.dispose();

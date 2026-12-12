@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Sound, type DriverSound, type HeardCar } from "./sound";
 import { SoundSettings } from "./sound-settings";
 import type { Listener } from "./sound-model";
+import { ENGINE_LOOP_RPMS } from "./sound-synth";
 
 /**
  * An AudioParam that jumps straight to each target, so tests read where it is headed. Like
@@ -299,6 +300,41 @@ describe("Sound", () => {
     settings.toggleMuted();
     expect(master.gain.value).toBe(1);
   });
+
+  it("suspends the context after muting or zeroing volume, and resumes when audible again", () => {
+    vi.useFakeTimers();
+    const settings = new SoundSettings();
+    const output = sound(settings);
+    const race = output.race(TOP_SPEED)!;
+    expect(context.state).toBe("running");
+
+    settings.toggleMuted();
+    expect(context.state).toBe("running");
+    vi.advanceTimersByTime(250);
+    expect(context.state).toBe("suspended");
+
+    // While muted/suspended, RaceSound.update() short-circuits and creates no new voices.
+    race.update(1 / 60, PARKED, LISTENER, [car("ignored", 15)]);
+    expect(race.engines).toBe(1);
+
+    settings.toggleMuted();
+    expect(context.state).toBe("running");
+
+    settings.setVolume(0);
+    vi.advanceTimersByTime(250);
+    expect(context.state).toBe("suspended");
+    settings.setVolume(60);
+    expect(context.state).toBe("running");
+  });
+
+  it("removes window gesture listeners once the context has started", () => {
+    const remove = vi.spyOn(window, "removeEventListener");
+    const output = sound();
+    output.race(TOP_SPEED);
+    expect(remove).toHaveBeenCalledWith("pointerdown", expect.any(Function), { capture: true });
+    expect(remove).toHaveBeenCalledWith("keydown", expect.any(Function), { capture: true });
+    remove.mockRestore();
+  });
 });
 
 describe("RaceSound", () => {
@@ -337,11 +373,19 @@ describe("RaceSound", () => {
 
   it("starts a car's engine at the revs its speed implies, not from idle", () => {
     const race = sound().race(TOP_SPEED)!;
-    const before = context.sources.length;
+    const sourcesBefore = context.sources.length;
+    const gainsBefore = context.gains.length;
     race.update(1 / 60, PARKED, LISTENER, [car("fast", 20, { speed: 60 })]);
-    const idleLoop = context.sources.slice(before).filter((source) => source.loop)[0];
-    // The first engine loop is built at 1000 rpm: at 60 m/s the revs are far above it.
-    expect(idleLoop.playbackRate.value).toBeGreaterThan(5);
+    const loops = context.sources.slice(sourcesBefore).filter((source) => source.loop);
+    // Gains created for OtherCar: output gain, then one level gain per engine loop.
+    const loopGains = context.gains.slice(gainsBefore + 1, gainsBefore + 1 + loops.length);
+    const activeIndex = loopGains.findIndex((g) => g.gain.value > 0.1);
+    expect(activeIndex).toBeGreaterThan(0);
+    // Silent low-RPM loop skips playbackRate updates; the active loop plays at ~5000+ rpm.
+    expect(loops[0].playbackRate.value).toBe(1);
+    expect(loops[activeIndex].playbackRate.value * ENGINE_LOOP_RPMS[activeIndex]).toBeGreaterThan(
+      5000,
+    );
   });
 
   it("silences a put-away car (a Spectator's) but keeps the cars it watches", () => {
@@ -369,12 +413,33 @@ describe("RaceSound", () => {
   it("revs the driver's engine with speed, and pulls harder on the throttle", () => {
     const race = sound().race(TOP_SPEED)!;
     const engine = context.sources.filter((source) => source.loop).slice(0, 4);
-    const rate = () => engine[0].playbackRate.value;
+    // Gains created: master (0), race output (1), engineVoice output (2), engineVoice loop gains (3..6).
+    const loopGains = context.gains.slice(3, 7);
+    const activeRpm = () => {
+      const idx = loopGains.findIndex((g) => g.gain.value > 0.1);
+      return engine[idx].playbackRate.value * ENGINE_LOOP_RPMS[idx];
+    };
     race.update(1 / 60, PARKED, LISTENER, []);
-    const idle = rate();
+    const idle = activeRpm();
     for (let frame = 0; frame < 60; frame++)
       race.update(1 / 60, { ...PARKED, speed: 15, throttle: 1 }, LISTENER, []);
-    expect(rate()).toBeGreaterThan(idle * 2);
+    expect(activeRpm()).toBeGreaterThan(idle * 2);
+  });
+
+  it("throttles AudioParam scheduling to ~30 Hz and skips unchanged targets", () => {
+    const race = sound().race(TOP_SPEED)!;
+    const driverOutput = context.gains[2];
+    const spy = vi.spyOn(driverOutput.gain, "setTargetAtTime");
+    // 60 steady frames at 60 Hz: should only schedule once (initial) since target doesn't change.
+    for (let i = 0; i < 60; i++) race.update(1 / 60, PARKED, LISTENER, []);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Varying speed every 60 Hz frame: throttled to ~30 Hz (at most ~30 calls in 60 frames).
+    spy.mockClear();
+    for (let i = 0; i < 60; i++)
+      race.update(1 / 60, { ...PARKED, speed: 5 + i * 0.8, throttle: 1 }, LISTENER, []);
+    expect(spy.mock.calls.length).toBeGreaterThan(10);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(31);
   });
 
   it("thuds once for a hit, and again only after a short gap", () => {

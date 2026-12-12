@@ -250,6 +250,48 @@ describe("initial garage loading", () => {
       "could not start on this device",
     );
   });
+
+  it("defers prepareGarage behind the intro flight so Drive now never builds the garage before the race", async () => {
+    const matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("matchMedia", matchMedia);
+    const play = vi.spyOn(LoadingScreen.prototype, "play").mockImplementationOnce(() => {});
+    const takeWorld = vi
+      .spyOn(LoadingScreen.prototype, "takeWorld")
+      .mockImplementationOnce(function (this: LoadingScreen) {
+        this.dismiss();
+        return undefined;
+      });
+    try {
+      new RacingApp(document.body);
+      reportStatus("connected");
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      expect(paintGarage).not.toHaveBeenCalled();
+
+      const [, drive] = play.mock.calls[0];
+      drive();
+      deliver({
+        type: "joined",
+        roomId: "r1",
+        roomName: "Room",
+        difficulty: "medium",
+        track: "sunset-ridge",
+      });
+      await vi.waitFor(() => expect(games).toHaveLength(1));
+      expect(paintGarage).not.toHaveBeenCalled();
+
+      // Leaving the race lazily initializes the garage on return to the lobby.
+      deliver({ type: "left" });
+      expect(paintGarage).toHaveBeenCalledOnce();
+    } finally {
+      play.mockRestore();
+      takeWorld.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("joining a Room mid-race", () => {

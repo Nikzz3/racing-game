@@ -10,6 +10,7 @@ interface GridPacer {
   pacer: RacePacer;
   mesh: THREE.Group;
   speed: number;
+  position: RemotePosition;
 }
 
 /**
@@ -19,6 +20,8 @@ interface GridPacer {
  */
 export class GridPacers {
   private readonly cars = new Map<string, GridPacer>();
+  private readonly racingIds = new Set<string>();
+  private readonly positionBuffer: RemotePosition[] = [];
 
   constructor(private readonly scene: THREE.Scene) {}
 
@@ -33,16 +36,27 @@ export class GridPacers {
       );
       mesh.visible = false;
       this.scene.add(mesh);
-      this.cars.set(pacer.id, { pacer, mesh, speed: 0 });
+      this.cars.set(pacer.id, {
+        pacer,
+        mesh,
+        speed: 0,
+        position: { id: pacer.id, x: 0, z: 0, speed: 0 },
+      });
     }
     return [...this.cars.values()].map(({ mesh }) => mesh);
   }
 
   /** Draw each Pacer still racing in `race` where its lap has it at `serverNow`. */
   update(race: RaceState, serverNow: number, dt: number): void {
+    if (this.cars.size === 0) return;
+    this.racingIds.clear();
+    for (const entrant of race.entrants) {
+      if (entrant.status === "racing") this.racingIds.add(entrant.id);
+    }
     for (const [id, car] of this.cars) {
-      const racing = race.entrants.some((e) => e.id === id && e.status === "racing");
-      const pose = racing ? gridPacerPose(car.pacer.frames, race.goT, serverNow) : null;
+      const pose = this.racingIds.has(id)
+        ? gridPacerPose(car.pacer.frames, race.goT, serverNow)
+        : null;
       car.mesh.visible = pose !== null;
       if (!pose) continue;
       car.mesh.position.set(pose.x, 0, pose.z);
@@ -62,10 +76,15 @@ export class GridPacers {
 
   /** The Pacers drawn this frame, for the circuit map and the race's sound. */
   positions(): RemotePosition[] {
-    const drawn: RemotePosition[] = [];
-    for (const [id, { mesh, speed }] of this.cars)
-      if (mesh.visible) drawn.push({ id, x: mesh.position.x, z: mesh.position.z, speed });
-    return drawn;
+    this.positionBuffer.length = 0;
+    for (const car of this.cars.values()) {
+      if (!car.mesh.visible) continue;
+      car.position.x = car.mesh.position.x;
+      car.position.z = car.mesh.position.z;
+      car.position.speed = car.speed;
+      this.positionBuffer.push(car.position);
+    }
+    return this.positionBuffer;
   }
 
   clear(): void {

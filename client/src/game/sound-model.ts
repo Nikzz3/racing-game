@@ -30,12 +30,12 @@ export class Engine {
   constructor(private readonly topSpeed: number) {}
 
   update(dt: number, speed: number, throttle: number): void {
-    const speedShare = Math.abs(speed) / Math.max(1, this.topSpeed);
-    const geared = (gear: number) => (REDLINE_RPM * speedShare) / GEAR_TOPS[gear];
-    while (this.gear < GEAR_TOPS.length - 1 && geared(this.gear) > UPSHIFT * REDLINE_RPM)
-      this.gear++;
-    while (this.gear > 0 && geared(this.gear - 1) < DOWNSHIFT * REDLINE_RPM) this.gear--;
-    let target = Math.max(IDLE_RPM, geared(this.gear));
+    const scale = (REDLINE_RPM * Math.abs(speed)) / Math.max(1, this.topSpeed);
+    const upshift = UPSHIFT * REDLINE_RPM;
+    const downshift = DOWNSHIFT * REDLINE_RPM;
+    while (this.gear < GEAR_TOPS.length - 1 && scale / GEAR_TOPS[this.gear] > upshift) this.gear++;
+    while (this.gear > 0 && scale / GEAR_TOPS[this.gear - 1] < downshift) this.gear--;
+    let target = Math.max(IDLE_RPM, scale / GEAR_TOPS[this.gear]);
     // Pulling away, the clutch slips and the throttle revs the engine ahead of the wheels.
     if (this.gear === 0)
       target = Math.max(target, IDLE_RPM + throttle * LAUNCH_REV * (REDLINE_RPM - IDLE_RPM));
@@ -49,9 +49,16 @@ export class Engine {
  * the two either side of `rpm` crossfade at equal power, by how far apart in pitch it sits
  * between them, and the rest are silent. Outside the range the nearest loop plays alone.
  */
-export function engineLoopLevels(rpm: number, loopRpms: readonly number[]): number[] {
-  const levels = loopRpms.map(() => 0);
-  const last = loopRpms.length - 1;
+export function engineLoopLevels(
+  rpm: number,
+  loopRpms: readonly number[],
+  out?: number[],
+): number[] {
+  const len = loopRpms.length;
+  const levels = out ?? [];
+  levels.length = len;
+  for (let i = 0; i < len; i++) levels[i] = 0;
+  const last = len - 1;
   if (rpm <= loopRpms[0] || rpm >= loopRpms[last]) {
     levels[rpm <= loopRpms[0] ? 0 : last] = 1;
     return levels;
@@ -103,23 +110,32 @@ export interface Listener {
 /** Within this distance (m) another car is heard at its full level; past it, inversely with distance. */
 const FULL_LEVEL_DISTANCE = 12;
 
+export interface Hearing {
+  distance: number;
+  pan: number;
+  level: number;
+}
+
 /**
  * How another car at (x, z) is heard: its distance, its stereo position (-1 left to 1 right)
  * and the level distance leaves it.
  */
-export function hearing(
-  listener: Listener,
-  x: number,
-  z: number,
-): { distance: number; pan: number; level: number } {
+export function hearing(listener: Listener, x: number, z: number, out?: Hearing): Hearing {
   const dx = x - listener.x;
   const dz = z - listener.z;
-  const distance = Math.hypot(dx, dz);
+  const distance = Math.sqrt(dx * dx + dz * dz);
   // Right of the camera is forward × up: (-forwardZ, forwardX) on the ground. Panning stops
   // short of hard left or right, where the other ear would hear nothing at all.
   const right = dz * listener.forwardX - dx * listener.forwardZ;
   const pan = distance > 1e-6 ? 0.85 * Math.max(-1, Math.min(1, right / distance)) : 0;
-  return { distance, pan, level: FULL_LEVEL_DISTANCE / Math.max(FULL_LEVEL_DISTANCE, distance) };
+  const level = FULL_LEVEL_DISTANCE / Math.max(FULL_LEVEL_DISTANCE, distance);
+  if (out) {
+    out.distance = distance;
+    out.pan = pan;
+    out.level = level;
+    return out;
+  }
+  return { distance, pan, level };
 }
 
 const SPEED_OF_SOUND = 343;

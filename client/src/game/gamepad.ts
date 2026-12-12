@@ -24,16 +24,85 @@ const STICK_DEAD_ZONE = 0.15;
 /** Triggers rest near 0; any residue would stop the car coasting (physics coasts only at exactly 0). */
 const TRIGGER_DEAD_ZONE = 0.05;
 
+/** Empty shared list so zero-pad polling allocates nothing. */
+const EMPTY_PADS: GamepadList = [];
+
 /**
  * The browser's pads, or none where the Gamepad API is missing (jsdom, older browsers) or
  * refused: it is limited to secure contexts and throws in a frame not allowed to use it.
  */
 export function browserGamepads(): GamepadList {
   try {
-    return typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+    return typeof navigator.getGamepads === "function" ? navigator.getGamepads() : EMPTY_PADS;
   } catch {
-    return [];
+    return EMPTY_PADS;
   }
+}
+
+function countConnected(pads: GamepadList): number {
+  let count = 0;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i]?.connected) count++;
+  }
+  return count;
+}
+
+/**
+ * Event-driven gamepad snapshotter: tracks connected pads via `gamepadconnected` /
+ * `gamepaddisconnected` (plus one initial check on `attach()`) so `navigator.getGamepads()`
+ * is never polled while 0 pads are connected, and caches one snapshot per frame so `Input`
+ * and `Rumble` share a single IPC read.
+ */
+export class GamepadPoller {
+  private connected = 0;
+  private attached = false;
+  private frameSnapshot: GamepadList | null = null;
+
+  constructor(private readonly source: GamepadSource = browserGamepads) {}
+
+  private onConnected = (): void => {
+    this.frameSnapshot = null;
+    this.connected = Math.max(1, countConnected(this.source()));
+  };
+
+  private onDisconnected = (): void => {
+    this.frameSnapshot = null;
+    this.connected = countConnected(this.source());
+  };
+
+  attach(): void {
+    if (this.attached) return;
+    this.attached = true;
+    this.frameSnapshot = null;
+    this.connected = countConnected(this.source());
+    if (typeof window !== "undefined") {
+      window.addEventListener("gamepadconnected", this.onConnected);
+      window.addEventListener("gamepaddisconnected", this.onDisconnected);
+    }
+  }
+
+  detach(): void {
+    if (!this.attached) return;
+    this.attached = false;
+    this.frameSnapshot = null;
+    this.connected = 0;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("gamepadconnected", this.onConnected);
+      window.removeEventListener("gamepaddisconnected", this.onDisconnected);
+    }
+  }
+
+  /** Call once at the start of each render frame so `Input` and `Rumble` share one snapshot. */
+  beginFrame(): void {
+    this.frameSnapshot = null;
+  }
+
+  readonly read: GamepadSource = (): GamepadList => {
+    if (!this.attached) this.attach();
+    if (this.connected === 0) return EMPTY_PADS;
+    this.frameSnapshot ??= this.source();
+    return this.frameSnapshot;
+  };
 }
 
 /**
@@ -50,12 +119,24 @@ function usable(pad: Gamepad | null): pad is Gamepad {
  * accelerates, the left trigger or X (Square) brakes, the left stick or the d-pad steers
  * and Y (Triangle) respawns. Pads add up like the keyboard and touch controls do.
  * Steering is left-positive, like CarInput. Null when no usable pad is connected.
+ * Pass `out` on hot paths to avoid per-frame allocations.
  */
-export function readGamepads(pads: GamepadList): PadInput | null {
+export function readGamepads(pads: GamepadList, out?: PadInput): PadInput | null {
   let reading: PadInput | null = null;
-  for (const pad of pads) {
+  for (let i = 0; i < pads.length; i++) {
+    const pad = pads[i];
     if (!usable(pad)) continue;
-    reading ??= { throttle: 0, brake: 0, steer: 0, respawn: false };
+    if (reading === null) {
+      if (out) {
+        out.throttle = 0;
+        out.brake = 0;
+        out.steer = 0;
+        out.respawn = false;
+        reading = out;
+      } else {
+        reading = { throttle: 0, brake: 0, steer: 0, respawn: false };
+      }
+    }
     reading.throttle = Math.max(
       reading.throttle,
       deadZone(value(pad, RIGHT_TRIGGER), TRIGGER_DEAD_ZONE),

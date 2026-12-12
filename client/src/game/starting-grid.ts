@@ -11,6 +11,7 @@ type Placement = { matrix: THREE.Matrix4; color: number };
  * starting boxes are in view. All transforms are local to the start bridge. */
 export function dressStart(gate: THREE.Group, track: Track): void {
   const structure: Placement[] = [];
+  const chevrons: Placement[] = [];
   const advertising: Placement[] = [];
   const flags: Placement[] = [];
   const part = new THREE.Object3D();
@@ -79,6 +80,7 @@ export function dressStart(gate: THREE.Group, track: Track): void {
   }
 
   // Mark the outside of tight bends with chevrons aimed at the approach.
+  // Kept in their own InstancedMesh so the start-straight bridge culls away from the start line.
   const rail = ROAD_HALF_WIDTH + BARRIER_OFFSET + 0.32;
   for (let i = 24; i < track.samples.length - 22; i += 4) {
     const before = track.samples[i - 4],
@@ -88,11 +90,11 @@ export function dressStart(gate: THREE.Group, track: Track): void {
     const side = -Math.sign(turn);
     const { x, z, yaw } = local(i, rail * side);
     const facing = yaw + side * 0.55;
-    place(structure, INK, x, 0.65, z, 0.14, 1.3, 0.14, facing);
-    place(structure, INK, x, 1.75, z, 1.68, 1.55, 0.12, facing);
+    place(chevrons, INK, x, 0.65, z, 0.14, 1.3, 0.14, facing);
+    place(chevrons, INK, x, 1.75, z, 1.68, 1.55, 0.12, facing);
     for (const half of [-1, 1]) {
       place(
-        structure,
+        chevrons,
         0xffc446,
         x - 0.08 * Math.sin(facing),
         1.75 + half * 0.28,
@@ -142,9 +144,15 @@ export function dressStart(gate: THREE.Group, track: Track): void {
     }
   }
 
-  gate.add(
-    batch(structure, new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.67 })),
-  );
+  const matte = new THREE.MeshLambertMaterial();
+  const startStructure = batch(structure, new THREE.BoxGeometry(), matte);
+  startStructure.name = "start-structure";
+  gate.add(startStructure);
+  if (chevrons.length > 0) {
+    const cornerChevrons = batch(chevrons, new THREE.BoxGeometry(), matte);
+    cornerChevrons.name = "corner-chevrons";
+    gate.add(cornerChevrons);
+  }
   const cloth = new THREE.PlaneGeometry(1, 1, 8, 1);
   const positions = cloth.getAttribute("position");
   for (let i = 0; i < positions.count; i++) {
@@ -153,7 +161,7 @@ export function dressStart(gate: THREE.Group, track: Track): void {
     positions.setY(i, positions.getY(i) - x * 0.055);
   }
   cloth.computeVertexNormals();
-  const fabric = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.93 });
+  const fabric = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
   const wind = { value: 0 };
   fabric.onBeforeCompile = (shader) => {
     shader.uniforms.wind = wind;
@@ -168,33 +176,43 @@ export function dressStart(gate: THREE.Group, track: Track): void {
       `,
       );
   };
-  const banners = batch(flags, cloth, fabric);
+  const banners = batch(flags, cloth, fabric, false);
+  banners.name = "start-flags";
   banners.onBeforeRender = () => {
     wind.value = performance.now() * 0.004;
   };
   gate.add(banners);
-  gate.add(batch(advertising, new THREE.PlaneGeometry(), signboard(track.name)));
+  const signs = batch(advertising, new THREE.PlaneGeometry(), signboard(track.name), false);
+  signs.name = "start-advertising";
+  gate.add(signs);
 }
 
-function batch(items: Placement[], geometry: THREE.BufferGeometry, material: THREE.Material) {
+function batch(
+  items: Placement[],
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  receiveShadow = true,
+) {
   const result = new THREE.InstancedMesh(geometry, material, items.length);
   const tint = new THREE.Color();
   items.forEach(({ matrix, color }, index) => {
     result.setMatrixAt(index, matrix);
     result.setColorAt(index, tint.setHex(color));
   });
+  result.computeBoundingSphere();
   result.userData.owned = true;
-  result.receiveShadow = true;
+  result.receiveShadow = receiveShadow;
   return result;
 }
 
 function signboard(name: string): THREE.Material {
   const canvas = document.createElement("canvas");
-  canvas.width = 2048;
-  canvas.height = 208;
+  canvas.width = 1024;
+  canvas.height = 128;
   const ctx = canvas.getContext("2d")!;
+  ctx.scale(canvas.width / 2048, canvas.height / 208);
   ctx.fillStyle = "#18202a";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, 2048, 208);
   ctx.transform(1, 0, -0.28, 1, 28, 0);
   for (const start of [-70, 1718]) {
     ctx.fillStyle = "#ff502a";

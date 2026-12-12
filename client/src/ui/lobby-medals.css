@@ -227,11 +227,10 @@
   place-items: center;
   border: 1px solid #ff582a90;
   border-radius: 50%;
-  background: #101114b8;
+  background: #101114e0;
   box-shadow:
     0 0 0 10px #ff582a0d,
     0 14px 40px #000a;
-  backdrop-filter: blur(6px);
   color: var(--accent);
   transform: translate(-50%, -50%);
   pointer-events: none;

@@ -31,23 +31,30 @@ export function engineLoop(sampleRate: number, rpm: number, seed = 1): Float32Ar
     () => 1 - CYLINDER_SPREAD / 2 + CYLINDER_SPREAD * random(),
   );
   const pulseLength = Math.min(length, Math.round(sampleRate * 0.03));
+  const thumpWave = new Float32Array(pulseLength);
+  const noiseEnv = new Float32Array(pulseLength);
+  for (let i = 0; i < pulseLength; i++) {
+    const t = i / sampleRate;
+    // A pulse that starts at full height would click at every firing; this one swells in
+    // over a fraction of a millisecond.
+    const onset = 1 - Math.exp(-t / 0.0004);
+    thumpWave[i] =
+      onset *
+      Math.exp(-t / 0.0045) *
+      (Math.sin(2 * Math.PI * 95 * t) +
+        0.55 * Math.sin(2 * Math.PI * 240 * t + 0.4) +
+        0.2 * Math.sin(2 * Math.PI * 610 * t + 1.1));
+    noiseEnv[i] = onset * Math.exp(-t / 0.0018) * 0.35;
+  }
   for (let firing = 0; firing < firings; firing++) {
     const start = Math.round((firing * length) / firings);
     const level =
       cylinderLevel[firing % CYLINDERS] * (1 - FIRING_SPREAD / 2 + FIRING_SPREAD * random());
     for (let i = 0; i < pulseLength; i++) {
-      const t = i / sampleRate;
-      // A pulse that starts at full height would click at every firing; this one swells in
-      // over a fraction of a millisecond.
-      const onset = 1 - Math.exp(-t / 0.0004);
-      const thump =
-        onset *
-        Math.exp(-t / 0.0045) *
-        (Math.sin(2 * Math.PI * 95 * t) +
-          0.55 * Math.sin(2 * Math.PI * 240 * t + 0.4) +
-          0.2 * Math.sin(2 * Math.PI * 610 * t + 1.1));
-      const noise = onset * (random() * 2 - 1) * Math.exp(-t / 0.0018) * 0.35;
-      samples[(start + i) % length] += level * (thump + noise);
+      const noise = (random() * 2 - 1) * noiseEnv[i];
+      let idx = start + i;
+      if (idx >= length) idx -= length;
+      samples[idx] += level * (thumpWave[i] + noise);
     }
   }
   // Soft saturation rounds the peaks of overlapping pulses into a fuller note.
@@ -70,11 +77,13 @@ export function gravelLoop(sampleRate: number, seed = 4): Float32Array {
   const samples = new Float32Array(Math.round(sampleRate * 1.3));
   const rumble = onePole(sampleRate, 140);
   const grit = resonator(sampleRate, 2300, 2);
+  const impactProb = 90 / sampleRate;
+  const crackleDecay = Math.exp(-1 / (0.003 * sampleRate));
   let crackle = 0;
   for (let i = 0; i < samples.length; i++) {
     // About ninety small impacts a second, each a few milliseconds of grit.
-    if (random() < 90 / sampleRate) crackle = 0.5 + random();
-    crackle *= Math.exp(-1 / (0.003 * sampleRate));
+    if (random() < impactProb) crackle = 0.5 + random();
+    crackle *= crackleDecay;
     samples[i] = 1.6 * rumble(random() * 2 - 1) + grit((random() * 2 - 1) * crackle);
   }
   return finish(loopable(samples, Math.round(sampleRate * 0.08)), 0.8);

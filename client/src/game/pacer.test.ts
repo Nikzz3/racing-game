@@ -197,7 +197,10 @@ describe("PacerOverlay Variant", () => {
   it("rebuilds the mesh from the recorded Variant when frames arrive", () => {
     const overlay = new PacerOverlay(makeScene(), DRIVER);
     overlay.setFrames(FRAMES, "taxi");
-    expect(createCarMesh).toHaveBeenLastCalledWith(DRIVER, undefined, "taxi");
+    expect(createCarMesh).toHaveBeenLastCalledWith(DRIVER, undefined, "taxi", {
+      contactShadow: false,
+      numberPlate: false,
+    });
     expect(overlay.resolvedVariant()).toBe("taxi");
   });
 
@@ -206,10 +209,13 @@ describe("PacerOverlay Variant", () => {
     overlay.setFrames(FRAMES);
     expect(overlay.resolvedVariant()).toBe(resolveVariant(DRIVER));
     expect(createCarMesh).toHaveBeenCalledTimes(1);
-    expect(createCarMesh).toHaveBeenCalledWith(DRIVER, undefined, resolveVariant(DRIVER));
+    expect(createCarMesh).toHaveBeenCalledWith(DRIVER, undefined, resolveVariant(DRIVER), {
+      contactShadow: false,
+      numberPlate: false,
+    });
   });
 
-  it("keeps the Pacer styling on a Variant rebuild: translucency, original colour, no shadows, badge", () => {
+  it("keeps the Pacer styling on a Variant rebuild: translucency, original colour, FrontSide, no shadows, badge", () => {
     const scene = makeScene();
     const overlay = new PacerOverlay(scene, DRIVER);
     overlay.setFrames(FRAMES, "taxi");
@@ -231,6 +237,7 @@ describe("PacerOverlay Variant", () => {
     expect(material).not.toBeNull();
     expect(material!.transparent).toBe(true);
     expect(material!.opacity).toBe(0.35);
+    expect(material!.side).toBe(THREE.FrontSide);
     // No tint: the ghost keeps the car's own paint.
     expect(material!.color.getHex()).toBe(CAR_PAINT);
     expect(castsShadows).toBe(false);
@@ -238,22 +245,33 @@ describe("PacerOverlay Variant", () => {
     expect(overlay.resolvedVariant()).toBe("taxi");
   });
 
-  it("a Variant rebuild removes the previous mesh and disposes its cloned materials", () => {
-    const scene = makeScene();
-    const overlay = new PacerOverlay(scene, DRIVER);
-    const first = vi.mocked(scene.add).mock.calls[0][0] as THREE.Group;
-    let disposed = false;
-    first.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        (obj.material as THREE.Material).dispose = () => {
-          disposed = true;
-        };
-      }
+  it("shares cached ghost materials across pacers and preserves them on rebuild while disposing the badge", () => {
+    const sharedSource = new THREE.MeshLambertMaterial({
+      color: CAR_PAINT,
+      side: THREE.DoubleSide,
     });
+    vi.mocked(createCarMesh).mockImplementation(() =>
+      new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(), sharedSource)),
+    );
+    const scene = makeScene();
+    const firstOverlay = new PacerOverlay(scene, DRIVER);
+    const secondOverlay = new PacerOverlay(scene, DRIVER);
+    const first = vi.mocked(scene.add).mock.calls[0][0] as THREE.Group;
+    const second = vi.mocked(scene.add).mock.calls[1][0] as THREE.Group;
+    const firstMesh = first.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
+    const secondMesh = second.children.find((c) => c instanceof THREE.Mesh) as THREE.Mesh;
+    expect(firstMesh.material).toBe(secondMesh.material);
+    expect((firstMesh.material as THREE.Material).side).toBe(THREE.FrontSide);
 
-    overlay.setFrames(FRAMES, "taxi");
+    const disposeGhost = vi.spyOn(firstMesh.material as THREE.Material, "dispose");
+    const badge = first.children.find((c) => c instanceof THREE.Sprite) as THREE.Sprite;
+    const disposeBadge = vi.spyOn(badge.material, "dispose");
+
+    firstOverlay.setFrames(FRAMES, "taxi");
     expect(scene.remove).toHaveBeenCalledWith(first);
-    expect(disposed).toBe(true);
+    expect(disposeGhost).not.toHaveBeenCalled();
+    expect(disposeBadge).toHaveBeenCalledOnce();
+    secondOverlay.dispose();
   });
 
   it("re-arming with the unchanged Variant does not rebuild the mesh", () => {

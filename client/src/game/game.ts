@@ -47,17 +47,27 @@ import {
 import { createScene, disposeWorld, snapBehindCar, updateSun, type SceneBundle } from "./scene";
 import { DrivingCamera, START_SAMPLE } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
-import { AdaptiveResolution, CHEAP_RENDER, downgradeQuality, renderQuality } from "./quality";
+import {
+  AdaptiveResolution,
+  capPixelRatio,
+  CHEAP_RENDER,
+  downgradeQuality,
+  renderQuality,
+} from "./quality";
 import { E2eSeam } from "./e2e-seam";
 import { autopilotInput } from "./harness";
-import { Rumble } from "./gamepad";
-import type { HeardCar, RaceSound, Sound } from "./sound";
+import { GamepadPoller, Rumble } from "./gamepad";
+import type { DriverSound, HeardCar, RaceSound, Sound } from "./sound";
 import { impactLevel, roughness, type Listener } from "./sound-model";
 
 const SEND_MS = 50;
+/** Keepalive send cadence (ms) when completely stationary (2 Hz). */
+const STATIONARY_KEEPALIVE_MS = 500;
 /** Start anyway if the driver never reports the shaders ready, e.g. after a context loss. */
 const PRECOMPILE_LIMIT_MS = 5000;
 const IDLE: CarInput = { throttle: 0, brake: 0, steer: 0 };
+/** Renderers whose Variant shaders have already been precompiled once this session. */
+const precompiledRenderers = new WeakSet<THREE.WebGLRenderer>();
 
 declare global {
   interface Window {
@@ -74,7 +84,14 @@ function compileTemplate(): THREE.Group | null {
     const template = new THREE.Group();
     for (const [index, variant] of CAR_VARIANTS.entries()) {
       const last = index === CAR_VARIANTS.length - 1;
-      template.add(createCarMesh("compile", last ? "compile" : undefined, variant));
+      try {
+        template.add(createCarMesh("compile", last ? "compile" : undefined, variant));
+      } catch (error) {
+        // Environments without a 2D canvas (headless/jsdom) cannot draw the label sprite;
+        // still precompile the car geometry and materials.
+        if (!last) throw error;
+        template.add(createCarMesh("compile", undefined, variant));
+      }
     }
     template.visible = false;
     return template;
@@ -83,6 +100,13 @@ function compileTemplate(): THREE.Group | null {
     console.warn("Remote car shaders could not precompile", error);
     return null;
   }
+}
+
+/** Release the template's canvas label texture without disposing the linked SpriteMaterial program. */
+function disposeTemplateLabels(template: THREE.Group): void {
+  template.traverse((part) => {
+    if (part instanceof THREE.Sprite) part.material.map?.dispose();
+  });
 }
 
 export class Game {
@@ -96,15 +120,36 @@ export class Game {
   private readonly touch: TouchControls;
   private readonly input: Input;
   private readonly container = document.createElement("div");
-  private readonly sendTimer: ReturnType<typeof setInterval>;
+  private sendTimer: ReturnType<typeof setInterval> | null = null;
   private seam: E2eSeam | null = null;
   private readonly started: Promise<void>;
   private readonly resolution: AdaptiveResolution | null;
+  private adaptiveRatio = Number.POSITIVE_INFINITY;
+  private resizePending = false;
   private pacer: PacerOverlay | null = null;
   private sound: RaceSound | null;
-  private readonly rumble = new Rumble();
+  private readonly gamepads = new GamepadPoller();
+  private readonly rumble = new Rumble(this.gamepads.read);
   /** Where the camera hears from; refreshed every frame. */
   private readonly listener: Listener = { x: 0, z: 0, forwardX: 0, forwardZ: 1 };
+  private readonly driverSound: DriverSound = { speed: 0, throttle: 0, onTrack: true, hit: 0 };
+  private readonly heardCars: HeardCar[] = [];
+  private readonly gridPacerHeardPool: HeardCar[] = [];
+  private readonly pacerHeard: HeardCar = { id: "pacer", x: 0, z: 0, speed: 0, pacer: true };
+  private readonly statePayload = {
+    type: "state" as const,
+    x: 0,
+    y: 0,
+    z: 0,
+    rot: 0,
+    speed: 0,
+    t: 0,
+  };
+  private lastSentX = Number.NaN;
+  private lastSentZ = Number.NaN;
+  private lastSentRot = Number.NaN;
+  private lastSentSpeed = Number.NaN;
+  private lastSendWall = Number.NEGATIVE_INFINITY;
   private readonly view = new THREE.Vector3();
   private readonly unsubscribeSound: () => void;
   private pacerTimes: (number | null)[] = [];
@@ -128,13 +173,13 @@ export class Game {
   /** Checkpoint Penalties the lap in progress has collected, per the server. */
   private lapPenaltyMs = 0;
   private missedCheckpoints = 0;
-  private previous = performance.now();
+  private previous: number | null = null;
   /**
    * When the car's physical state was current, on the local clock. Sent with
    * it, so other clients space its poses by when they happened, not by when
    * the send timer or the network delivered them.
    */
-  private stateTime = this.previous;
+  private stateTime = performance.now();
   private animation = 0;
   private disposed = false;
   private autopilot = false;
@@ -190,7 +235,8 @@ export class Game {
         : () => undefined;
       if (settings) this.hud.setMuted(settings.muted);
       this.touch = new TouchControls(parent, steering);
-      this.input = new Input(this.touch);
+      this.gamepads.attach();
+      this.input = new Input(this.touch, this.gamepads.read);
       this.input.onRespawn = () => this.requestRespawn();
       this.input.onCycle = (step) => this.cycle(step);
       this.input.onRaceRival = () => this.hud.acceptRivalPrompt();
@@ -205,23 +251,31 @@ export class Game {
         openingWorld ? { sample: this.track.samples.length + START_SAMPLE, offset: 0 } : null,
       );
       if (!CHEAP_RENDER) this.drivingCamera.start(this.car.x, this.car.z, this.car.heading);
-      this.sendTimer = setInterval(() => {
-        // A Spectator has no car, and the e2e seam sends its own states while it drives.
-        if (this.mode === "spectate" || (this.mode === "drive" && this.seam?.driving)) return;
-        this.sendState();
-      }, SEND_MS);
+      this.startSendTimer();
       window.addEventListener("resize", this.resize);
       document.addEventListener("visibilitychange", this.visibility);
       // Dev-console hook: window.__autopilot(true) hands the wheel to the follower.
       window.__autopilot = (enabled) => {
         this.autopilot = enabled;
       };
+      this.bundle.renderer.shadowMap.autoUpdate = true;
+      const quality = renderQuality();
+      if (!CHEAP_RENDER) {
+        const capped = capPixelRatio(
+          devicePixelRatio,
+          quality,
+          this.container.clientWidth,
+          this.container.clientHeight,
+        );
+        this.bundle.renderer.setPixelRatio(capped);
+      }
       // Software WebGL under e2e is always slow, and its tier is already the cheapest.
       this.resolution = CHEAP_RENDER
         ? null
         : new AdaptiveResolution(
             this.bundle.renderer.getPixelRatio(),
-            renderQuality().minPixelRatio,
+            quality.minPixelRatio,
+            this.bundle.sun.castShadow,
           );
       // Last, so a race view that failed to start leaves no voices playing.
       this.sound = audio?.race(this.car.topSpeed) ?? null;
@@ -241,7 +295,8 @@ export class Game {
    */
   private async start(): Promise<void> {
     const { renderer, scene, camera } = this.bundle;
-    const template = compileTemplate();
+    const needsTemplate = !precompiledRenderers.has(renderer);
+    const template = needsTemplate ? compileTemplate() : null;
     if (template) scene.add(template);
     try {
       renderer.compile(scene, camera);
@@ -250,12 +305,16 @@ export class Game {
       if (!this.disposed) {
         updateSun(this.bundle, this.car.x, this.car.z);
         renderer.render(scene, camera);
+        if (template) precompiledRenderers.add(renderer);
       }
     } catch (error) {
       console.warn("Shaders could not precompile", error);
     }
-    // Removed but not disposed: disposing would release the programs it just linked.
-    if (template) scene.remove(template);
+    // Removed and its canvas texture disposed; materials stay alive so linked programs stay cached.
+    if (template) {
+      scene.remove(template);
+      disposeTemplateLabels(template);
+    }
     if (this.disposed) return;
     this.container.removeAttribute("aria-busy");
     this.restartFrameClock();
@@ -276,20 +335,59 @@ export class Game {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
+  private startSendTimer(): void {
+    if (this.sendTimer !== null || this.disposed || document.hidden) return;
+    this.sendTimer = setInterval(() => {
+      // A Spectator has no car, and the e2e seam sends its own states while it drives.
+      if (
+        document.hidden ||
+        this.mode === "spectate" ||
+        (this.mode === "drive" && this.seam?.driving)
+      )
+        return;
+      this.sendState();
+    }, SEND_MS);
+  }
+  private stopSendTimer(): void {
+    if (this.sendTimer === null) return;
+    clearInterval(this.sendTimer);
+    this.sendTimer = null;
+  }
   private resize = (): void => {
-    const width = this.container.clientWidth,
-      height = Math.max(1, this.container.clientHeight);
+    this.resizePending = true;
+  };
+  private applyResize(): void {
+    this.resizePending = false;
+    const width = this.container.clientWidth;
+    const height = Math.max(1, this.container.clientHeight);
     this.bundle.camera.aspect = width / height;
     this.bundle.camera.updateProjectionMatrix();
+    if (!CHEAP_RENDER) {
+      const capped = capPixelRatio(devicePixelRatio, renderQuality(), width, height);
+      this.adaptiveRatio = Math.min(this.adaptiveRatio, capped);
+      this.resolution?.clampPixelRatio(capped);
+      this.bundle.renderer.setPixelRatio(this.adaptiveRatio);
+    }
     this.bundle.renderer.setSize(width, height);
-  };
+  }
   private visibility = (): void => {
-    if (!document.hidden) this.restartFrameClock();
+    if (document.hidden) {
+      this.stopSendTimer();
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
+      return;
+    }
+    this.car.resetAccumulator();
+    this.restartFrameClock();
+    this.startSendTimer();
+    if (!this.disposed && this.animation === 0 && !this.container.hasAttribute("aria-busy")) {
+      this.animation = requestAnimationFrame(this.frame);
+    }
   };
   /** Discard wall time that no longer belongs to the car being rendered. */
   private restartFrameClock(): void {
-    this.previous = performance.now();
-    this.stateTime = this.previous;
+    this.previous = null;
+    this.stateTime = performance.now();
   }
   private spawn(spot: { sample: number; offset: number } | null = null): void {
     this.car.spawnAtSample(
@@ -300,6 +398,7 @@ export class Game {
     this.carMesh.rotation.y = this.car.heading;
     this.drivingCamera.reset();
     snapBehindCar(this.bundle.camera, this.car.x, this.car.z, this.car.heading);
+    this.lastSendWall = Number.NEGATIVE_INFINITY;
     this.restartFrameClock();
   }
   /** The driver's Respawn: not while the car waits on the grid for GO, nor for a Spectator. */
@@ -470,16 +569,35 @@ export class Game {
     } else if (message.type === "racePacers") this.seatGridPacers(message.pacers);
     else if (message.type === "race") this.setRace(message.race);
   }
-  private sendState(): void {
-    this.net.send({
-      type: "state",
-      x: this.car.x,
-      y: 0,
-      z: this.car.z,
-      rot: this.car.heading,
-      speed: this.car.speed,
-      t: this.stateTime,
-    });
+  private sendState(force = false): void {
+    const x = Math.round(this.car.x * 100) / 100;
+    const z = Math.round(this.car.z * 100) / 100;
+    const rot = Math.round(this.car.heading * 1000) / 1000;
+    const speed = Math.round(this.car.speed * 100) / 100;
+    const now = performance.now();
+    if (
+      !force &&
+      speed === 0 &&
+      x === this.lastSentX &&
+      z === this.lastSentZ &&
+      rot === this.lastSentRot &&
+      speed === this.lastSentSpeed &&
+      now - this.lastSendWall < STATIONARY_KEEPALIVE_MS
+    ) {
+      return;
+    }
+    this.lastSentX = x;
+    this.lastSentZ = z;
+    this.lastSentRot = rot;
+    this.lastSentSpeed = speed;
+    this.lastSendWall = now;
+    const payload = this.statePayload;
+    payload.x = x;
+    payload.z = z;
+    payload.rot = rot;
+    payload.speed = speed;
+    payload.t = Math.round(this.stateTime);
+    this.net.send(payload);
   }
   private checkCrossing(now: number): void {
     if (!this.pacer) return;
@@ -502,9 +620,12 @@ export class Game {
       this.hud.toast(`vs Pacer ${delta < 0 ? "−" : "+"}${Math.round(Math.abs(delta))}ms`);
   }
   private frame = (now: number): void => {
-    if (this.disposed) return;
+    this.animation = 0;
+    if (this.disposed || document.hidden) return;
+    if (this.resizePending) this.applyResize();
+    this.gamepads.beginFrame();
     this.adaptResolution(now);
-    const elapsed = Math.max(0, (now - this.previous) / 1000);
+    const elapsed = this.previous === null ? 0 : Math.max(0, (now - this.previous) / 1000);
     this.previous = now;
     let dt = Math.min(elapsed, 0.05),
       input = IDLE;
@@ -594,18 +715,39 @@ export class Game {
     this.listener.forwardX = this.view.x / flat;
     this.listener.forwardZ = this.view.z / flat;
     // The armed Pacer is put away during a race, when the grid's Pacers drive instead.
+    const cars = this.heardCars;
+    cars.length = 0;
+    for (let i = 0; i < remotes.length; i++) cars.push(remotes[i]);
+    for (let i = 0; i < gridPacers.length; i++) {
+      const gp = gridPacers[i];
+      let slot = this.gridPacerHeardPool[i];
+      if (!slot) {
+        slot = { id: gp.id, x: gp.x, z: gp.z, speed: gp.speed, pacer: true };
+        this.gridPacerHeardPool[i] = slot;
+      } else {
+        slot.id = gp.id;
+        slot.x = gp.x;
+        slot.z = gp.z;
+        slot.speed = gp.speed;
+      }
+      cars.push(slot);
+    }
     const pacer = this.pacer?.pose;
-    const cars: HeardCar[] = [...remotes, ...gridPacers.map((car) => ({ ...car, pacer: true }))];
-    if (pacer) cars.push({ id: "pacer", x: pacer.x, z: pacer.z, speed: pacer.speed, pacer: true });
+    if (pacer) {
+      this.pacerHeard.x = pacer.x;
+      this.pacerHeard.z = pacer.z;
+      this.pacerHeard.speed = pacer.speed;
+      cars.push(this.pacerHeard);
+    }
     try {
-      const driver = spectating
-        ? null
-        : {
-            speed: this.car.speed,
-            throttle: input.throttle,
-            onTrack: this.car.onTrack,
-            hit,
-          };
+      let driver: DriverSound | null = null;
+      if (!spectating) {
+        this.driverSound.speed = this.car.speed;
+        this.driverSound.throttle = input.throttle;
+        this.driverSound.onTrack = this.car.onTrack;
+        this.driverSound.hit = hit;
+        driver = this.driverSound;
+      }
       this.sound.update(dt, driver, this.listener, cars);
     } catch (error) {
       // The browser's audio API throws where the frame loop must not: lose the sound, not the race.
@@ -616,8 +758,30 @@ export class Game {
   }
   private adaptResolution(now: number): void {
     const step = this.resolution?.frame(now) ?? null;
-    if (step === "downgrade") downgradeQuality();
-    else if (step !== null) this.bundle.renderer.setPixelRatio(step);
+    if (step === null) return;
+    if (step === "shadows-off") {
+      this.disableShadowsLive();
+    } else if (step === "downgrade") {
+      this.disableShadowsLive();
+      downgradeQuality();
+    } else {
+      const capped = capPixelRatio(
+        devicePixelRatio,
+        renderQuality(),
+        this.container.clientWidth,
+        Math.max(1, this.container.clientHeight),
+      );
+      this.adaptiveRatio = Math.min(step, capped);
+      this.resolution?.clampPixelRatio(this.adaptiveRatio);
+      this.bundle.renderer.setPixelRatio(this.adaptiveRatio);
+    }
+  }
+  /** Turn off shadows mid-race without toggling shadowMap.enabled (zero shader recompile stall). */
+  private disableShadowsLive(): void {
+    if (!this.bundle.sun.castShadow) return;
+    this.bundle.sun.castShadow = false;
+    this.bundle.renderer.shadowMap.autoUpdate = false;
+    this.bundle.renderer.shadowMap.needsUpdate = true;
   }
   private installSeam(): void {
     if (!import.meta.env.VITE_E2E) return;
@@ -637,7 +801,7 @@ export class Game {
           },
         }),
         remotePositions: () => this.remote.positions(),
-        sendState: () => this.sendState(),
+        sendState: () => this.sendState(true),
         playerVariants: () => ({
           [this.myId]: resolveVariant(this.myId, this.variant),
           ...this.remote.resolvedVariants(),
@@ -657,11 +821,12 @@ export class Game {
     if (this.disposed) return;
     this.disposed = true;
     cancelAnimationFrame(this.animation);
-    clearInterval(this.sendTimer);
+    this.stopSendTimer();
     window.removeEventListener("resize", this.resize);
     document.removeEventListener("visibilitychange", this.visibility);
     // Also unwinds a constructor that threw part-way, so any part may not exist yet.
     this.input?.detach();
+    this.gamepads?.detach();
     this.touch?.dispose();
     this.sound?.dispose();
     this.unsubscribeSound?.();
@@ -671,7 +836,10 @@ export class Game {
     this.seam?.dispose();
     this.hud?.dispose();
     if (this.carMesh) disposeCarMesh(this.carMesh);
-    if (this.bundle) disposeWorld(this.bundle);
+    if (this.bundle) {
+      this.bundle.renderer.shadowMap.autoUpdate = true;
+      disposeWorld(this.bundle);
+    }
     this.container.remove();
     delete window.__autopilot;
   }
