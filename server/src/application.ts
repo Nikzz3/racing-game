@@ -110,14 +110,15 @@ export class RacingApplication {
     const seq = this.leaderboardSeq;
     const load = topEntries().then(
       (entries) => {
-        if (this.leaderboardLoad === load) {
-          this.leaderboardLoad = null;
-          if (seq === this.leaderboardSeq) {
-            this.leaderboard = entries;
-            this.leaderboardAt = Date.now();
-          }
+        if (this.leaderboardLoad === load) this.leaderboardLoad = null;
+        if (seq === this.leaderboardSeq) {
+          this.leaderboard = entries;
+          this.leaderboardAt = Date.now();
+          return entries;
         }
-        return entries;
+        // Superseded by a newer PB write while in flight: serve the newer cache or re-read.
+        if (this.leaderboard !== null) return this.leaderboard;
+        return this.loadLeaderboard();
       },
       (error) => {
         if (this.leaderboardLoad === load) this.leaderboardLoad = null;
