@@ -221,6 +221,7 @@ export class FramePacer {
   private _divisor = 1;
   private measured = false;
   private previous: number | null = null;
+  private lastRendered: number | null = null;
   private readonly samples: number[] = [];
   private frameCount = 0;
 
@@ -256,7 +257,9 @@ export class FramePacer {
 
   /**
    * Decide whether this rAF tick should render. Feeds refresh-rate estimation while
-   * unpaced; when paced, renders strictly every `divisor`-th tick.
+   * unpaced; when paced, renders every `divisor`-th tick, or immediately if at least
+   * one full paced interval has already elapsed (e.g., missed callbacks under load or
+   * moving the window to a 60 Hz monitor, preventing a 30 FPS drop).
    */
   shouldRender(now: number): boolean {
     if (this._divisor === 1) {
@@ -277,15 +280,24 @@ export class FramePacer {
           }
         }
       }
+      this.lastRendered = now;
       return true;
     }
+    const targetMs = (1000 / this._refreshHz) * this._divisor;
+    const overdue = this.lastRendered !== null && now - this.lastRendered >= targetMs - 1.5;
     this.frameCount = (this.frameCount + 1) % this._divisor;
-    return this.frameCount === 0;
+    if (this.frameCount === 0 || overdue) {
+      this.frameCount = 0;
+      this.lastRendered = now;
+      return true;
+    }
+    return false;
   }
 
   /** Reset timing phase after a pause such as tab visibility restore. */
   reset(): void {
     this.previous = null;
+    this.lastRendered = null;
     this.frameCount = 0;
   }
 }

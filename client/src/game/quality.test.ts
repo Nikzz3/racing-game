@@ -434,4 +434,18 @@ describe("FramePacer", () => {
     }
     expect(afterReset).toEqual([false, false, false, true]);
   });
+
+  it("never halves to 30 fps if callbacks slow to 60 Hz after engaging 120 Hz pacing", () => {
+    const pacer = new FramePacer();
+    let now = feedPacer(pacer, [1000 / 120]);
+    expect(pacer.engagePacing()).toBe(2);
+    // Callbacks drop to 60 Hz (e.g. moving window to a 60 Hz monitor or a slow frame):
+    // every 16.67 ms callback already satisfies the 60 fps interval, so none are skipped.
+    const rendered: boolean[] = [];
+    for (let i = 0; i < 6; i++) {
+      now += 1000 / 60;
+      rendered.push(pacer.shouldRender(now));
+    }
+    expect(rendered).toEqual([true, true, true, true, true, true]);
+  });
 });
