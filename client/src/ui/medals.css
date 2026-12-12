@@ -120,8 +120,10 @@
   }
 }
 
-/* Award: one orchestrated moment over the live race. Only transform and opacity animate,
-   so the compositor runs it without repainting the HUD layer. */
+/* Keep the lap result and rival button below the medal, including when cars unlock. */
+.hud-notices:has(.medal-award) {
+  top: max(128px, 44% - 150px);
+}
 .medal-award {
   --size: 132px;
   --spin: -540deg;
@@ -130,13 +132,10 @@
   --ray-gap: 22.5deg;
   --rays-opacity: 0.45;
   --burst: 1;
-  position: absolute;
-  left: 50%;
-  top: 44%;
+  margin-bottom: 14px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  transform: translate(-50%, -50%);
   text-align: center;
   pointer-events: none;
   animation: medal-award-life 4.2s ease-out both;
@@ -434,7 +433,10 @@
     transform: translateY(14px) scale(0.92);
   }
 }
-@media (max-width: 600px), (max-height: 500px) {
+@media (max-width: 600px), (max-height: 599px) {
+  .hud-notices:has(.medal-award) {
+    top: max(110px, 44% - 110px);
+  }
   .medal-award {
     --size: 92px;
     --burst: 0.7;
@@ -452,6 +454,30 @@
     margin-top: 8px;
     padding: 5px 11px;
     font-size: 11px;
+  }
+}
+@media (max-height: 500px) {
+  .hud-notices:has(.medal-award) {
+    top: max(78px, 34% - 36px);
+    width: 100%;
+  }
+  .medal-award {
+    --size: 76px;
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: center;
+    justify-items: center;
+    gap: 4px 18px;
+    margin-bottom: 8px;
+  }
+  .medal-award-stage {
+    grid-row: 1 / 4;
+  }
+  .medal-award p {
+    margin: 0;
+  }
+  .medal-award-slot:not(:empty) + .toasts .toast {
+    padding: 5px 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

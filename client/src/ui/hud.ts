@@ -15,12 +15,10 @@ import {
   type Variant,
 } from "@racing/shared";
 import type { RemotePosition } from "../game/remote";
-import { escapeHtml, formatMs } from "../util";
+import { displayKmh, escapeHtml, formatMs } from "../util";
 import { medalBadge } from "./medal-art";
 import { AWARD_MS, medalAward } from "./medal-award";
 
-// Cosmetic gauge calibration; physics and network speeds remain in world units.
-const DISPLAY_SPEED_SCALE = 0.5;
 const DIAL_MAX_KMH = 200;
 // The lap time redraws at most this often (20 Hz): every new string re-rasters the
 // 48px digits, and nobody reads milliseconds at 60 Hz anyway.
@@ -127,11 +125,14 @@ export class Hud {
     <div class="hud-panel hud-speed"><svg class="speed-dial" viewBox="0 0 200 200" aria-hidden="true"><g class="speed-dial-ticks">${DIAL_TICKS}</g><path class="speed-dial-track" d="${DIAL_ARC}"/><path class="speed-dial-fill" d="${DIAL_ARC}" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
     ${track ? `<div class="hud-map"><div class="hud-map-plot"><svg viewBox="-265 -250 530 500" aria-label="Circuit map"><path class="hud-map-shadow" d="${trackPath(track)}"/><path d="${trackPath(track)}"/></svg><div class="hud-map-remotes"></div><i class="hud-map-dot hud-map-driver"></i></div><span>${escapeHtml(track.name.replace(" Circuit", ""))}</span></div>` : ""}
     <div class="hud-actions"><button class="hud-leave">Leave race</button>${onRespawn ? '<button class="hud-respawn">Respawn</button>' : ""}<button class="hud-start-race">Start race</button><button class="hud-start-knockout">Start knockout</button>${onToggleMute ? MUTE_BUTTON : ""}</div>
-    <div class="offtrack-warn">OFF TRACK</div><div class="cp-miss-warn">CHECKPOINT MISSED<span>${penaltyText(CHECKPOINT_PENALTY_MS)}</span></div><div class="medal-award-slot" aria-live="polite"></div>
+    <div class="offtrack-warn">OFF TRACK</div><div class="cp-miss-warn">CHECKPOINT MISSED<span>${penaltyText(CHECKPOINT_PENALTY_MS)}</span></div>
     <div class="race-countdown"></div>
     <div class="spectator-banner"><button class="spectator-prev" aria-label="Previous car">‹</button><div class="spectator-info"><span class="spectator-label">SPECTATING</span><span class="spectator-target"></span></div><button class="spectator-next" aria-label="Next car">›</button></div>
     <div class="race-results"><h2></h2><ol class="race-results-list"></ol><div class="race-results-return"></div></div>
-    <div class="toasts" role="status" aria-live="polite"></div>`;
+    <div class="hud-notices">
+      <div class="medal-award-slot" aria-live="polite"></div>
+      <div class="toasts" role="status" aria-live="polite"></div>
+    </div>`;
     parent.append(this.root);
     this.el(".hud-leave").onclick = onLeave;
     if (onRespawn) this.el(".hud-respawn").onclick = onRespawn;
@@ -157,7 +158,7 @@ export class Hud {
     if (element.textContent !== value) element.textContent = value;
   }
   setSpeed(speed: number): void {
-    const kmh = Math.round(Math.abs(speed) * 3.6 * DISPLAY_SPEED_SCALE);
+    const kmh = displayKmh(speed);
     this.text(".speed-value", String(kmh));
     const dial = `${Math.min(100, (kmh / DIAL_MAX_KMH) * 100)} 100`;
     if (dial === this.dial) return;

@@ -19,7 +19,8 @@ import { shareText } from "./daily-banner";
 import type { ReferenceLap } from "../game/reference-lap";
 import { JEV_LAP } from "../game/jev-lap";
 import { SoundSettings } from "../game/sound-settings";
-import { formatMs } from "../util";
+import { CarPhysics } from "../game/physics";
+import { displayKmh, formatMs } from "../util";
 
 // The lobby bakes the AI Reference Lap through buildReferenceLap; mock it so
 // tests control the bake's result (and its call count) without running the
@@ -195,8 +196,13 @@ describe("Lobby track selector cards", () => {
 describe("Lobby unified difficulty selector", () => {
   beforeEach(mount);
 
-  it("has a unified difficulty button for each difficulty", () => {
-    for (const d of ["easy", "medium", "hard"]) expect(q(diff(d))).not.toBeNull();
+  it("shows the speedometer's top speed for each difficulty", () => {
+    for (const difficulty of ["easy", "medium", "hard"] as const) {
+      const car = new CarPhysics(difficulty, TRACKS[0].samples);
+      expect(q(`${diff(difficulty)} .diff-speed`).textContent).toContain(
+        `${displayKmh(car.topSpeed)} km/h`,
+      );
+    }
   });
 
   it("the Records board has its own difficulty radios that never carry data-diff", () => {
@@ -270,7 +276,7 @@ describe("Lobby broadcasts", () => {
         track: "sunset-ridge",
       },
     ];
-    const entries = [entry({ hasReplay: true })];
+    const entries = [entry({ hasReplay: true, timeMs: targets().gold })];
     const rendered = () => [q(".room-row:last-child"), q(".lb-replay"), picker().options[1]];
     lobby.setRooms(rooms);
     lobby.setLeaderboard(entries);
