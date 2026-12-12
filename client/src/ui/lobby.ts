@@ -209,6 +209,7 @@ export class Lobby {
   private updateState: DesktopUpdateState = { status: "unchecked" };
   private reference: ReferenceLap | null | undefined;
   private images = new Map<Variant, string>();
+  private previewsStarted = false;
   private readonly nameInput: HTMLInputElement;
   private readonly picker: HTMLSelectElement;
   private readonly daily: DailyBanner;
@@ -238,7 +239,7 @@ export class Lobby {
         <div class="lobby-deck" data-screen="garage">
           <div class="live-car-stage" aria-hidden="true"></div>
           <section class="garage-screen menu-screen" aria-label="Choose your car">
-            <div class="garage-heading"><h1>CHOOSE YOUR <span>CAR.</span></h1></div>
+            <div class="garage-heading"><h1>CHOOSE YOUR CAR<span>.</span></h1></div>
             <div class="car-stage" role="region" aria-roledescription="carousel" aria-label="Cars" tabindex="0">
               <div class="stage-sun"></div><div class="stage-horizon"></div><div class="stage-grid"></div><span class="stage-watermark" aria-hidden="true"></span><div class="stage-platform"></div>
               <div class="car-slides">${CAR_VARIANTS.map((v) => `<div class="car-slide" data-slide="${v}" role="group" aria-roledescription="slide" aria-label="${VARIANT_LABELS[v]}" aria-hidden="true"><img class="stage-car" alt="${VARIANT_LABELS[v]}" draggable="false" hidden></div>`).join("")}</div>
@@ -248,20 +249,20 @@ export class Lobby {
               <button class="carousel-arrow carousel-next" type="button" data-carousel="next" aria-label="Next car"><span>→</span></button>
             </div>
             <div class="garage-selection"><div class="selected-car-copy" aria-live="polite" aria-atomic="true"><span class="showroom-number"></span><div><h2 class="hero-car-name"></h2><p class="car-lock-note" hidden></p></div></div><button class="select-car primary-action" type="button" data-select-car aria-label="Select car">Select car <span>→</span></button></div>
-            <div class="garage-navigation"><div class="garage" role="radiogroup" aria-label="Car models">${CAR_VARIANTS.map((v, i) => radio("garage-card", `data-variant="${v}"`, `<span class="garage-card-number">${String(i + 1).padStart(2, "0")}</span><span class="garage-card-name">${VARIANT_LABELS[v]}</span>${cardLock(v)}<span class="garage-card-line"></span>`)).join("")}</div></div>
+            <div class="garage-navigation"><div class="garage" role="radiogroup" aria-label="Car models">${CAR_VARIANTS.map((v, i) => radio("garage-card", `data-variant="${v}"`, `<span class="garage-card-number">${String(i + 1).padStart(2, "0")}</span><img class="garage-card-car" alt="" hidden><span class="garage-card-name">${VARIANT_LABELS[v]}</span>${cardLock(v)}<span class="garage-card-line"></span>`)).join("")}</div></div>
           </section>
           <section class="track-screen menu-screen" aria-label="Choose your track" aria-hidden="true" inert>
-            <div class="track-heading"><h1>CHOOSE YOUR <span>CIRCUIT.</span></h1><button class="menu-back" type="button" data-change-car aria-label="Change car">← Change car</button></div>
+            <div class="track-heading"><h1>CHOOSE YOUR CIRCUIT<span>.</span></h1><button class="menu-back" type="button" data-change-car aria-label="Change car">← Change car</button></div>
             <div class="track-stage" role="region" aria-roledescription="carousel" aria-label="Tracks" tabindex="0">
               <div class="stage-sun"></div><div class="stage-horizon"></div><div class="stage-grid"></div><div class="track-slides">${TRACKS.map((t) => `<div class="track-slide" data-track-slide="${t.id}" role="group" aria-roledescription="slide" aria-label="${html(t.name)}" aria-hidden="true">${outline(t, "track-hero-outline")}</div>`).join("")}</div><div class="live-track-stage"></div>
               <button class="carousel-arrow carousel-previous" type="button" data-track-carousel="previous" aria-label="Previous track">←</button><button class="carousel-arrow carousel-next" type="button" data-track-carousel="next" aria-label="Next track">→</button>
             </div>
-            <div class="track-selection"><div class="selected-track-copy" aria-live="polite" aria-atomic="true"><span class="track-counter"></span><h2 class="hero-track-name"></h2></div><button class="select-track primary-action" type="button" data-select-track aria-label="Select track">Select track <span>→</span></button></div>
+            <div class="track-selection"><div class="selected-track-copy" aria-live="polite" aria-atomic="true"><span class="track-counter"></span><div><h2 class="hero-track-name"></h2><p class="circuit-specs"></p></div></div><button class="select-track primary-action" type="button" data-select-track aria-label="Select track">Select track <span>→</span></button></div>
             <div class="track-selector" role="radiogroup" aria-label="Track">${TRACKS.map((t, i) => radio("track-card", `data-track="${t.id}"`, `<span class="track-number">0${i + 1}</span>${outline(t, "track-outline")}<span class="track-card-name">${html(t.name)}</span><span class="track-choice-line"></span>`)).join("")}</div>
           </section>
           <section class="settings-screen menu-screen" aria-label="Race settings" aria-hidden="true" inert>
             <div class="setup-scene" aria-hidden="true"><div class="setup-halo"></div><img class="setup-car-image" alt="" hidden><div class="setup-circuit-outline"></div></div>
-            <div class="settings-inner"><div class="settings-heading"><h1>RACE <span>SETUP.</span></h1><div class="setup-selections"><button class="change-selection change-car" type="button" data-change-car aria-label="Change car"><img class="selected-car-thumb" alt="" hidden><span class="selected-car-name"></span><span class="change-label">Change car</span></button><button class="change-selection change-track" type="button" data-change-track aria-label="Change track"><span class="selected-track-name"></span><span class="change-label">Change track</span></button></div></div>
+            <div class="settings-inner"><div class="settings-heading"><h1>RACE SETUP<span>.</span></h1><div class="setup-selections"><button class="change-selection change-car" type="button" data-change-car aria-label="Change car"><img class="selected-car-thumb" alt="" hidden><span class="selected-car-name"></span><span class="change-label">Change car</span></button><button class="change-selection change-track" type="button" data-change-track aria-label="Change track"><span class="selected-track-name"></span><span class="change-label">Change track</span></button></div></div>
             <div class="setup-shell"><nav class="setup-menu" aria-label="Race menu" role="tablist">${SETUP_TABS.map((tab, i) => radio("setup-menu-item", `aria-controls="setup-${tab}-panel" id="setup-${tab}-tab" data-setup-tab="${tab}"`, `<span>0${i + 1}</span>${tab === "race" ? "Race" : "Records"}<span class="setup-menu-arrow">→</span>`, "aria-selected")).join("")}</nav>
             <div class="setup-workspace">
               <section class="setup-panel panel-rooms" role="tabpanel" id="setup-race-panel" aria-labelledby="setup-race-tab" data-setup-panel="race"><h2>YOUR RACE</h2><div class="name-row setup-field"><label for="driver-name">Driver</label><input id="driver-name" aria-label="Driver" maxlength="16" placeholder="Your name" autocomplete="off"></div><div class="steering-picker setup-field" role="radiogroup" aria-label="Steering"><span class="section-label">Steering</span><div class="steering-options">${STEERING_MODES.map((m) => radio("steering-opt", `data-steering="${m}"`, STEERING_LABELS[m])).join("")}</div></div><div class="sound-field setup-field" role="group" aria-labelledby="sound-field-label"><span class="section-label" id="sound-field-label">Sound</span><div class="sound-controls"><button type="button" class="sound-mute" aria-pressed="false" data-sound-mute>Mute</button><input type="range" class="sound-volume" min="0" max="100" step="${VOLUME_STEP}" aria-label="Volume"><output class="sound-volume-value" aria-hidden="true"></output></div></div><div class="diff-picker setup-field" role="radiogroup" aria-label="Difficulty"><span class="section-label">Difficulty</span><div class="diff-options">${DIFFICULTIES.map((d) => radio(`diff-opt diff-${d}`, `data-diff="${d}"`, `${DIFFICULTY_LABELS[d]}<span class="diff-medal" aria-hidden="true"></span>`)).join("")}</div></div><div class="medal-field setup-field"><span class="section-label">Medals</span><div class="medal-panel"><p class="medal-best"></p><ol class="medal-targets" aria-label="Medal targets"></ol></div></div><label class="pacer-picker setup-field"><span class="pacer-picker-lead">Pacer</span><select class="pacer-select" aria-label="Pacer"></select></label><form class="create-form"><div class="setup-field room-field"><span class="section-label" id="room-field-label">Room<small class="room-total"></small></span><div class="room-list" role="radiogroup" aria-labelledby="room-field-label"></div></div><label class="setup-field room-name-field"><span>Room name</span><input maxlength="24" placeholder="New room name" aria-label="New room name"></label><button type="submit" class="primary-action"><span class="primary-action-label">Create &amp; Race</span> <span>→</span></button></form></section>
@@ -560,6 +561,12 @@ export class Lobby {
   private paintTrack(direction = 1): void {
     const track = resolveTrack(this.track);
     this.find(".hero-track-name").textContent = track.name;
+    const length = track.samples.reduce((sum, sample, index, samples) => {
+      const next = samples[(index + 1) % samples.length];
+      return sum + Math.hypot(next.x - sample.x, next.z - sample.z);
+    }, 0);
+    this.find(".circuit-specs").textContent =
+      `${(length / 1000).toFixed(2)} km · ${track.checkpoints.length} checkpoints`;
     this.find(".selected-track-name").textContent = track.name;
     this.find(".track-counter").textContent =
       `${String(TRACK_IDS.indexOf(this.track) + 1).padStart(2, "0")} / ${String(TRACKS.length).padStart(2, "0")}`;
@@ -673,7 +680,7 @@ export class Lobby {
     ))
       button.disabled = !startable;
   }
-  paintGarageThumbnails(): boolean {
+  prepareGarage(): boolean {
     if (CHEAP_RENDER) {
       // The e2e build skips the lobby's three WebGL contexts: the car thumbnails,
       // the garage stage, and the circuit stage. Under software WebGL they cost
@@ -704,7 +711,17 @@ export class Lobby {
         // Exact circuit outlines remain available without WebGL.
       }
     }
-    // The live garage hides the still previews until Race Setup, so they render one
+    this.find(".showroom-loading").hidden = true;
+    this.paintTrack();
+    this.paintHero();
+    return this.stage !== null;
+  }
+  /** The preview context uploads all eight models. Keep it off the GPU during
+   * the flyover and, for Drive now, until the driver first visits the Garage. */
+  paintGarageThumbnails(): void {
+    if (CHEAP_RENDER || this.previewsStarted || this.root.style.display === "none") return;
+    this.previewsStarted = true;
+    // The strip and Race Setup reuse the same previews. Render one
     // car per idle callback, browsed car first, after the garage's first frame.
     // Without the live garage they are the carousel and render right away.
     const browsed = this.browsed;
@@ -717,16 +734,15 @@ export class Lobby {
     whenIdle(() => {
       if (this.aiEligible()) this.getReferenceLap();
     });
-    this.find(".showroom-loading").hidden = true;
-    this.paintTrack();
-    this.paintHero();
-    return this.stage !== null;
   }
   private paintThumbnail(variant: Variant, url: string): void {
     this.images.set(variant, url);
-    const img = this.find<HTMLImageElement>(`[data-slide="${variant}"] img`);
-    img.src = url;
-    img.hidden = false;
+    for (const img of this.root.querySelectorAll<HTMLImageElement>(
+      `[data-slide="${variant}"] img, .garage-card[data-variant="${variant}"] img`,
+    )) {
+      img.src = url;
+      img.hidden = false;
+    }
     if (variant === this.selectedVariant) this.paintSelectedThumbnail();
   }
   private paintSelectedThumbnail(): void {
@@ -1020,6 +1036,7 @@ export class Lobby {
     this.root.style.display = "";
     this.stage?.setActive(true);
     this.trackStage?.setActive(this.screen === "track");
+    this.paintGarageThumbnails();
   }
   hide(): void {
     this.root.style.display = "none";

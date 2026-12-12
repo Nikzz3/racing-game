@@ -3,11 +3,13 @@ import {
   BARRIER_OFFSET,
   ROAD_HALF_WIDTH,
   nearestCenterline,
+  racingLine,
   type Track,
   type TrackSample,
 } from "@racing/shared";
-import { getModel, instancedFromModel } from "./models";
+import { getMaterial, getModel, instancedFromModel } from "./models";
 import { freezeStatic } from "./scene";
+import { dressStart } from "./starting-grid";
 
 const BARRIER_DIST = ROAD_HALF_WIDTH + BARRIER_OFFSET;
 
@@ -18,10 +20,13 @@ export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false):
   const road = getModel(`track:${track.id}`);
   if (road) {
     const surface = road.clone(true);
+    surface.updateMatrixWorld(true);
     // Flat, overlapping road markings receive the sunset shadows without
     // casting coplanar shadows onto the asphalt underneath.
     surface.traverse((part) => {
-      if (part instanceof THREE.Mesh) part.castShadow = false;
+      if (!(part instanceof THREE.Mesh)) return;
+      part.castShadow = false;
+      textureRoad(part, track);
     });
     group.add(surface);
   } else group.add(emergencyRoad(samples));
@@ -31,6 +36,7 @@ export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false):
   if (gate) {
     gate.position.set(start.x, 0, start.z);
     gate.rotation.y = heading;
+    dressStart(gate, track);
     group.add(gate);
   }
   const stand = getModel("prop:grandstand");
@@ -50,6 +56,76 @@ export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false):
   if (barrier) group.add(instancedFromModel(barrier, barrierMatrices(samples), true, multiDraw));
   scene.add(group);
   freezeStatic(group);
+}
+
+/** The exported asphalt and paint have no UV sets. Project the library's
+ * aggregate at road scale, preserving all the authored edges and bevels. */
+function textureRoad(part: THREE.Mesh, track: Track): void {
+  const stone = getMaterial("gravel_concrete");
+  if (!stone?.map || !(part.material instanceof THREE.MeshStandardMaterial)) return;
+  const asphalt = part.material.name === "Fine asphalt";
+  if (!asphalt && !["Signal vermilion", "Warm ivory"].includes(part.material.name)) return;
+
+  const material = part.material.clone();
+  const geometry = part.geometry.clone();
+  part.userData.owned = true;
+  part.material = material;
+  part.geometry = geometry;
+  material.map = stone.map;
+  material.normalMap = stone.normalMap;
+  material.normalScale.setScalar(asphalt ? 0.36 : 0.13);
+  // Neutralise the ochre of the gravel beneath the binder and road paint.
+  material.color.multiply(new THREE.Color(3.15, 3.8, 5.15));
+  if (asphalt) {
+    material.roughness = 0.72;
+    material.roughnessMap = getMaterial("concrete_floor_worn_001")?.roughnessMap ?? null;
+    if (material.roughnessMap) material.roughness = 1;
+  }
+
+  const positions = geometry.getAttribute("position");
+  const uv = new THREE.BufferAttribute(new Float32Array(positions.count * 2), 2);
+  const tireOffset = asphalt
+    ? new THREE.BufferAttribute(new Float32Array(positions.count), 1)
+    : null;
+  const line = asphalt ? racingLine(track) : null;
+  const point = new THREE.Vector3();
+  for (let i = 0; i < positions.count; i++) {
+    point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
+    uv.setXY(i, point.x / 5, -point.z / 5);
+    if (tireOffset && line) {
+      const { index } = nearestCenterline(point.x, point.z, track.samples);
+      const { x, z, dirX, dirZ } = line[index];
+      tireOffset.setX(i, (point.x - x) * dirZ - (point.z - z) * dirX);
+    }
+  }
+  geometry.setAttribute("uv", uv);
+  if (!tireOffset) return;
+  // Interpolating the lateral distance puts the worn strips exactly on the
+  // actual racing line, with no separate decal pass or depth fighting.
+  geometry.setAttribute("tireOffset", tireOffset);
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = `attribute float tireOffset;
+      varying float vTireOffset;
+      ${shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        `
+      #include <begin_vertex>
+      vTireOffset = tireOffset;
+    `,
+      )}`;
+    shader.fragmentShader = `varying float vTireOffset;
+      ${shader.fragmentShader.replace(
+        "#include <map_fragment>",
+        `
+      #include <map_fragment>
+      float lane = abs(vTireOffset);
+      float streaks = texture2D(map, vec2(0.2 * vTireOffset, dot(vMapUv, vec2(0.03, 0.07)))).r;
+      float tires = 1.0 - smoothstep(0.02, 0.7, abs(lane - 0.8));
+      float rubber = (1.0 - smoothstep(0.6, 3.0, lane)) * 0.16 + tires * 0.28;
+      diffuseColor.rgb *= 1.0 - rubber * (0.5 + 1.8 * streaks);
+    `,
+      )}`;
+  };
 }
 
 /** One barrier segment per two samples, skipping spans that would cross the road. */

@@ -12,14 +12,8 @@ import { JevPanel } from "../ui/jev-panel";
 import { formatMs } from "../util";
 import { animateCar, createCarMesh, disposeCarMesh } from "./car";
 import { decisionAt, type JevRecording } from "./jev-recording";
-import {
-  createScene,
-  disposeWorld,
-  updateSun,
-  followCar,
-  snapBehindCar,
-  type SceneBundle,
-} from "./scene";
+import { createScene, disposeWorld, updateSun, snapBehindCar, type SceneBundle } from "./scene";
+import { DrivingCamera } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
 import { interpolatePose } from "./pose-interpolation";
 
@@ -78,6 +72,7 @@ class JevReplayPanel {
 /** Owns a replay scene, its playback clock and all associated browser resources. */
 export class ReplayViewer {
   private readonly bundle: SceneBundle;
+  private readonly drivingCamera: DrivingCamera;
   private readonly carMesh: THREE.Group;
   private readonly container = document.createElement("div");
   private readonly overlay = document.createElement("div");
@@ -112,6 +107,7 @@ export class ReplayViewer {
       const track = resolveTrack(trackSlug);
       this.bundle = createScene(this.container, track.samples);
       buildTrack(this.bundle.scene, track, this.bundle.multiDraw);
+      this.drivingCamera = new DrivingCamera(this.bundle.camera);
       this.carMesh = createCarMesh(name, name, variant);
       this.bundle.scene.add(this.carMesh);
       this.jev = jev ? new JevReplayPanel(this.overlay, jev, track) : null;
@@ -185,7 +181,6 @@ export class ReplayViewer {
       this.timeEl.textContent = `${formatMs(elapsed)} / ${formatMs(this.timeMs)}`;
     }
     const { x, z } = this.carMesh.position;
-    followCar(this.bundle.camera, x, z, this.carMesh.rotation.y, dt);
     updateSun(this.bundle, x, z);
     this.bundle.renderer.render(this.bundle.scene, this.bundle.camera);
     this.animationFrame = requestAnimationFrame(this.frame);
@@ -196,6 +191,7 @@ export class ReplayViewer {
     this.finishedAt = null;
     this.finishedEl.hidden = true;
     this.jev?.restart();
+    this.drivingCamera.reset();
     this.applyFrameAt(0, 0);
     const { x, z } = this.carMesh.position;
     snapBehindCar(this.bundle.camera, x, z, this.carMesh.rotation.y);
@@ -206,6 +202,7 @@ export class ReplayViewer {
     this.carMesh.position.set(pose.x, 0, pose.z);
     this.carMesh.rotation.y = pose.heading;
     animateCar(this.carMesh, pose.speed, 0, dt);
+    this.drivingCamera.update(pose.x, pose.z, pose.heading, pose.speed, dt);
     this.jev?.show(time);
   }
 

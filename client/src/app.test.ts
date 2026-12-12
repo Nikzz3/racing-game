@@ -58,7 +58,8 @@ vi.mock("./game/replay", () => ({
 vi.mock("./game/models", () => ({ preloadModels: loadAssets }));
 vi.mock("./ui/lobby", () => ({
   Lobby: class {
-    paintGarageThumbnails = paintGarage;
+    prepareGarage = paintGarage;
+    paintGarageThumbnails() {}
     setStartable = setStartable;
     armedPacer = null;
     constructor(_root: HTMLElement, callbacks: LobbyCallbacks) {

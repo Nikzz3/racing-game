@@ -4,42 +4,100 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Asset credits · Sunset Ridge Racing</title>
+    <meta name="theme-color" content="#0a1017" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <style>
+      @font-face {
+        font-family: "Barlow Condensed";
+        src: url("./fonts/barlow-condensed-latin-800-italic.woff2") format("woff2");
+        font-weight: 800;
+        font-style: italic;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "DM Sans";
+        src: url("./fonts/dm-sans-latin-wght-normal.woff2") format("woff2");
+        font-weight: 100 1000;
+        font-display: swap;
+      }
       body {
         margin: 0;
-        background: #17222b;
-        color: #e4e9ea;
+        background: #0a1017;
+        color: #c5d0da;
         font:
-          16px/1.65 system-ui,
+          16px/1.65 "DM Sans",
           sans-serif;
+      }
+      header {
+        background:
+          linear-gradient(to top, #0a1017, #0a101722 90%),
+          linear-gradient(95deg, #070f19df, transparent 85%),
+          url("./approach.webp") center 46% / cover;
+        padding: 30px max(24px, (100vw - 760px) / 2) 12px;
       }
       main {
         max-width: 760px;
-        margin: 60px auto;
+        margin: 0 auto 64px;
         padding: 0 24px;
       }
+      header a,
+      h1,
+      h2 {
+        font:
+          italic 800 24px/1 "Barlow Condensed",
+          Impact,
+          sans-serif;
+        text-transform: uppercase;
+        color: #fff9ef;
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        text-decoration: none;
+      }
       h1 {
-        font-size: 32px;
+        font-size: clamp(48px, 10vw, 98px);
+        letter-spacing: -0.025em;
+        margin: clamp(60px, 12vh, 124px) 0 0;
+      }
+      h1 span {
+        color: #ff582a;
       }
       h2 {
-        margin-top: 32px;
-        font-size: 21px;
+        font-size: 32px;
+        margin: 36px 0 16px;
+        border-top: 1px solid #ffffff29;
+        padding-top: 24px;
       }
       a {
-        color: #ffbf77;
+        color: #ff9166;
+        text-underline-offset: 3px;
+      }
+      a:hover,
+      a:focus-visible {
+        color: #fff9ef;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
       }
       li {
-        margin: 12px 0;
+        margin: 22px 0;
       }
       small {
-        color: #b2c0c7;
+        color: #abb7c4;
       }
     </style>
   </head>
   <body>
+    <header>
+      <a href="./" aria-label="Return to Sunset Ridge Racing"
+        ><img src="./favicon.svg" alt="" width="40" height="40" />Sunset Ridge Racing</a
+      >
+      <h1>Asset credits<span>.</span></h1>
+    </header>
     <main>
-      <a href="./">← Sunset Ridge Racing</a>
-      <h1>Asset credits</h1>
       <p>
         The vehicle artwork below is adapted under the
         <a href="https://creativecommons.org/licenses/by/4.0/"
@@ -57,7 +115,8 @@
           by <a href="https://github.com/TUM-VT/Sumonity-PassengerCars">TUM-VT / Sumonity</a>. Used
           for the sports coupé, hatchback, 4×4, taxi, police utility and van. Changes: PBR
           materials, map conversion, wheel textures, game axes and wheel pivots, separate lamps,
-          taxi markings and roof sign, police markings, lightbar and push bar.
+          taxi markings and roof sign, police markings, lightbar, push bar, revised paint and
+          glazing, and registration plates.
         </li>
         <li>
           <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept"
@@ -95,6 +154,12 @@
           adapted for the game. Manufacturer reference photographs are not included in the
           game.</small
         >
+      </p>
+      <h2>Typography</h2>
+      <p>
+        <a href="./fonts/barlow-condensed-OFL.txt">Barlow Condensed</a> and
+        <a href="./fonts/dm-sans-OFL.txt">DM Sans</a> are distributed under the SIL Open Font
+        License.
       </p>
     </main>
   </body>

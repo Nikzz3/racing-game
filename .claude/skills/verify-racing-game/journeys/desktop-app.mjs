@@ -100,7 +100,9 @@ await journey("desktop-app", async (j) => {
         env,
         cwd: build,
       });
-      j.expect(await app.evaluate(({ app }) => app.getPath("userData"))).toBe(userData);
+      j.expect(await app.evaluate(({ app: desktop }) => desktop.getPath("userData"))).toBe(
+        userData,
+      );
       pid = app.process().pid;
       j.note(`electron pid ${pid}`);
       page = await app.firstWindow();
@@ -131,7 +133,11 @@ await journey("desktop-app", async (j) => {
       await j.expect(page).toHaveTitle("Sunset Ridge Racing");
       j.expect(app.windows()).toHaveLength(1);
       await j.expect(page.locator(".lobby-deck")).toHaveAttribute("data-screen", "garage");
-      // The "Loading Sunset Ridge" splash covers the Lobby until the garage model is in.
+      // The Garage is already painted behind the film. Wait for a usable entry point.
+      const garage = page.getByRole("button", { name: "Garage", exact: true });
+      const lobby = page.locator(".lobby:not([inert])");
+      await garage.or(lobby).waitFor({ state: "visible", timeout: 90_000 });
+      if (await garage.isVisible()) await garage.click();
       await j.expect(page.locator(".game-loading")).toHaveCount(0, { timeout: 60_000 });
       await j.expect(page.getByRole("heading", { name: "CHOOSE YOUR CAR." })).toBeVisible();
       await shot("01-desktop-lobby");
@@ -174,8 +180,8 @@ await journey("desktop-app", async (j) => {
       await createRoom(page, { playerName: DRIVER, roomName: ROOM });
       await j.expect(standings(page)).toContainText(DRIVER, { timeout: 30_000 });
       await j.expect(page.locator(".hud-room")).toHaveText(ROOM);
-      // The HUD paints before the GPU's first scene frame: wait until the middle of the
-      // window is no longer flat black (a flat PNG compresses to a few hundred bytes).
+      await j.expect(page.locator(".race-viewport > canvas")).toHaveCSS("opacity", "1");
+      // Check that the first visible scene is populated (a flat PNG is only a few hundred bytes).
       const { width, height } =
         page.viewportSize() ??
         (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })));

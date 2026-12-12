@@ -16,7 +16,7 @@ export class GarageCamera {
   private started = 0;
   private duration = 0;
   private initialized = false;
-  private angle = 0.405;
+  private angle = 0.59;
 
   focus(variant: Variant, now: number, reducedMotion: boolean): void {
     this.update(now);
@@ -51,10 +51,10 @@ export class GarageCamera {
   }
 
   private pose(): void {
-    this.target.set(this.current, 0.9, 0);
+    this.target.set(this.current, 0.78, 0);
     this.position.set(
       THREE.MathUtils.clamp(this.current + Math.sin(this.angle) * 6.8, -19, 20.3),
-      2.65,
+      1.68,
       Math.cos(this.angle) * 6.8,
     );
   }

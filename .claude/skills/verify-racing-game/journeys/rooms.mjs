@@ -44,8 +44,7 @@ await journey("rooms", async (j) => {
   });
 
   await j.step("B sees the Room listed with 1 racing", async () => {
-    await b.reload();
-    await b.locator(".lobby-deck").waitFor();
+    await openLobby(b);
     await openSetupTab(b, "race");
     const row = b.locator(".room-row").filter({ hasText: ROOM });
     await j.expect(row).toContainText("1 racing");

@@ -12,7 +12,9 @@ export class GarageStage {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
-  private readonly light = new THREE.DirectionalLight(0xffe2c2, 2.1);
+  private readonly lighting = new THREE.Group();
+  private readonly key = new THREE.SpotLight(0xfff2df, 112, 12, 0.68, 0.85);
+  private readonly finishes: THREE.Material[] = [];
   private readonly floor = new THREE.Mesh(
     new THREE.PlaneGeometry(50, 30),
     new THREE.ShadowMaterial({ color: 0x080604, opacity: 0.42 }),
@@ -21,21 +23,6 @@ export class GarageStage {
   private readonly reflection: THREE.WebGLRenderTarget;
   private readonly rig = new GarageCamera();
   private readonly cars = new THREE.Group();
-  private readonly contactGeometry = new THREE.PlaneGeometry(3.5, 4.8);
-  private readonly contactMaterial = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    vertexShader: `varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }`,
-    fragmentShader: `varying vec2 vUv;
-      void main() {
-        float opacity = 0.42 * (1.0 - smoothstep(0.15, 0.5, length(vUv - 0.5)));
-        gl_FragColor = vec4(0.025, 0.03, 0.04, opacity);
-      }`,
-  });
   private screen: "garage" | "track" | "settings" = "garage";
   private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private variant?: Variant;
@@ -60,7 +47,6 @@ export class GarageStage {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio, 1.5));
     this.renderer.setClearColor(0, 0);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.95;
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const canvas = this.renderer.domElement;
@@ -70,43 +56,70 @@ export class GarageStage {
     this.camera.position.set(5, 2.8, 7.6);
     this.camera.lookAt(0, 1, 0);
     const environment = new RoomEnvironment();
+    // Bake strip lights into the studio reflection once for the glass and clearcoat.
+    const strip = new THREE.Mesh(
+      new THREE.BoxGeometry(16, 0.14, 0.34),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 17, 20) }),
+    );
+    for (const z of [-6, -3, 0, 3, 6]) {
+      const lamp = strip.clone();
+      lamp.position.set(0, 6, z);
+      environment.add(lamp);
+    }
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.reflection = pmrem.fromScene(environment, 0.04);
+    this.reflection = pmrem.fromScene(environment, 0.012);
     this.scene.environment = this.reflection.texture;
-    this.scene.environmentIntensity = 0.35;
+    this.scene.environmentIntensity = 0.18;
     environment.dispose();
     pmrem.dispose();
-    this.light.position.set(-3, 6, 5);
-    this.light.castShadow = quality.shadows;
-    this.light.shadow.mapSize.set(1024, 1024);
-    Object.assign(this.light.shadow.camera, {
-      left: -7,
-      right: 7,
-      top: 7,
-      bottom: -7,
-      near: 0.1,
-      far: 25,
-    });
-    this.light.shadow.normalBias = 0.035;
-    this.scene.add(this.light, new THREE.HemisphereLight(0xe1e8f0, 0x352619, 0.75));
-    const rim = new THREE.DirectionalLight(0xffb87e, 0.8);
-    rim.position.set(5, 3, -5);
-    this.scene.add(rim);
+    // The active bay has a pool of warm key light and a cool fill and an amber rim.
+    // Moving the whole rig with the dolly keeps adjacent cars in the shade.
+    this.key.position.set(-1.6, 5.6, 2.8);
+    this.key.castShadow = quality.shadows;
+    this.key.shadow.mapSize.set(1024, 1024);
+    this.key.shadow.normalBias = 0.015;
+    this.key.shadow.bias = -0.0003;
+    RectAreaLightUniformsLib.init();
+    const side = new THREE.RectAreaLight(0xd4ebff, 9, 5, 1.2);
+    side.position.set(3.6, 2.8, 0.8);
+    side.lookAt(0, 0.5, 0);
+    const rim = new THREE.RectAreaLight(0xff8548, 21, 4.5, 0.5);
+    rim.position.set(-1, 2.6, -3.5);
+    rim.lookAt(0, 0.9, 0);
+    this.lighting.add(this.key, this.key.target, side, rim);
+    this.scene.add(this.lighting, new THREE.HemisphereLight(0xc3dbff, 0x392c26, 0.5));
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.y = -0.02;
     this.floor.receiveShadow = true;
     const garage = getModel("environment:garage");
     if (garage) {
-      this.scene.add(garage.clone(true));
-      this.scene.background = new THREE.Color(0x323b43);
-      // Match the authored ceiling fixtures without adding six shadow passes.
-      RectAreaLightUniformsLib.init();
-      const ceiling = new THREE.RectAreaLight(0xe2edff, 3, 36, 5);
-      ceiling.position.set(0, 6.4, 0);
-      ceiling.lookAt(0, 0, 0);
-      const bench = new THREE.PointLight(0xffdfad, 10, 7, 2);
-      bench.position.set(-11.4, 2, -5.8);
-      this.scene.add(ceiling, bench);
+      const workshop = garage.clone(true);
+      // Local finishes leave the authored materials shared by the fleet untouched.
+      workshop.traverse((mesh) => {
+        if (!(mesh instanceof THREE.Mesh && mesh.material instanceof THREE.MeshStandardMaterial))
+          return;
+        const material = mesh.material.clone();
+        this.finishes.push(material);
+        mesh.material = material;
+        if (material.name === "concrete_floor_worn_001") {
+          material.color.set(0x8997ab);
+          material.roughness = 0.46;
+        } else if (material.name === "painted_metal_shutter") {
+          material.color.set(0x5d6c80);
+        } else if (material.name === "painted_plaster_wall") {
+          material.color.set(0x46576e);
+        } else if (material.name === "Warm headlights") {
+          material.emissive.set(0xffdea3);
+          material.emissiveIntensity = 2;
+        } else if (material.name === "taxi enamel") {
+          material.color.set(0xd6cabc);
+        }
+      });
+      this.scene.add(workshop);
+      this.scene.background = new THREE.Color(0x0a1019);
+      const bench = new THREE.PointLight(0xffa350, 16, 6, 2);
+      bench.position.set(-5.7, 2.1, -5.65);
+      this.scene.add(bench);
     } else {
       this.scene.add(this.floor);
     }
@@ -114,11 +127,6 @@ export class GarageStage {
       if (!getModel(`car:${variant}`)) continue;
       const car = createCarMesh(`garage-${variant}`, undefined, variant);
       car.position.x = garageBayX(variant);
-      // Soft contact occlusion also grounds the parked cars in software WebGL.
-      const contact = new THREE.Mesh(this.contactGeometry, this.contactMaterial);
-      contact.rotation.x = -Math.PI / 2;
-      contact.position.y = 0.013;
-      car.add(contact);
       this.cars.add(car);
     }
     this.scene.add(this.cars);
@@ -168,7 +176,7 @@ export class GarageStage {
   setScreen(screen: "garage" | "track" | "settings"): void {
     this.endDrag();
     this.screen = screen;
-    this.draw(performance.now());
+    this.resize();
   }
 
   private pointerDown = (event: PointerEvent): void => {
@@ -215,14 +223,22 @@ export class GarageStage {
     if (!width || !height) return;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
-    // Preserve a 40-degree horizontal view so long cars fit on tall phones.
+    // Preserve a 48-degree horizontal view so long cars fit on tall phones.
     this.camera.fov = Math.max(
-      42,
+      36,
       THREE.MathUtils.radToDeg(
-        2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(20)) / this.camera.aspect),
+        2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(24)) / this.camera.aspect),
       ),
     );
-    this.camera.updateProjectionMatrix();
+    const behindSetup = this.screen === "settings" && width >= 1100;
+    this.camera.setViewOffset(
+      width,
+      height,
+      behindSetup ? -width * 0.26 : 0,
+      height * (width < 700 ? 0 : 0.075),
+      width,
+      height,
+    );
     this.draw(performance.now());
   };
 
@@ -232,10 +248,7 @@ export class GarageStage {
     this.camera.position.copy(this.rig.position);
     this.camera.lookAt(this.rig.target);
     this.cars.visible = this.screen !== "track";
-    // Keep the contact-shadow pass centered on the selected bay.
-    this.light.position.set(this.rig.target.x - 3, 6, 5);
-    this.light.target.position.set(this.rig.target.x, 0, 0);
-    this.light.target.updateMatrixWorld();
+    this.lighting.position.x = this.rig.target.x;
     this.renderer.render(this.scene, this.camera);
     this.lastDraw = now;
   }
@@ -289,10 +302,9 @@ export class GarageStage {
     }
     this.floor.geometry.dispose();
     this.floor.material.dispose();
-    this.contactGeometry.dispose();
-    this.contactMaterial.dispose();
+    for (const finish of this.finishes) finish.dispose();
     this.reflection.dispose();
-    this.light.shadow.dispose();
+    this.key.shadow.dispose();
     this.renderer.forceContextLoss();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -74,7 +74,11 @@ export async function journey(name, body) {
   const browser = await chromium.launch({
     headless,
     args: gpu
-      ? ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"]
+      ? [
+          process.platform === "linux" ? "--use-angle=gl-egl" : "--use-angle=metal",
+          "--enable-gpu",
+          "--ignore-gpu-blocklist",
+        ]
       : ["--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader-webgl"],
   });
   const pages = new Map();

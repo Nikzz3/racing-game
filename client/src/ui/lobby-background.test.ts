@@ -22,9 +22,8 @@ vi.mock("./track-stage", () => ({
     release() {}
   },
 }));
-vi.mock("./garage-thumbs", () => ({
-  renderVariantThumbnails: () => new Map(),
-}));
+const renderPreviews = vi.hoisted(() => vi.fn());
+vi.mock("./garage-thumbs", () => ({ renderVariantThumbnails: renderPreviews }));
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -47,7 +46,8 @@ describe("persistent lobby garage", () => {
       },
       new SoundSettings(),
     );
-    lobby.paintGarageThumbnails();
+    lobby.prepareGarage();
+    expect(renderPreviews).not.toHaveBeenCalled();
     const background = document.querySelector(".live-car-stage");
     expect(background?.parentElement?.className).toBe("lobby-deck");
     expect(stage.setActive).toHaveBeenLastCalledWith(true);
@@ -63,8 +63,11 @@ describe("persistent lobby garage", () => {
       expect(stage.setActive).not.toHaveBeenCalled();
     }
     lobby.hide();
+    lobby.paintGarageThumbnails();
+    expect(renderPreviews).not.toHaveBeenCalled();
     expect(stage.setActive).toHaveBeenLastCalledWith(false);
     lobby.show();
+    expect(renderPreviews).toHaveBeenCalledOnce();
     expect(stage.setActive).toHaveBeenLastCalledWith(true);
   });
 
@@ -83,7 +86,7 @@ describe("persistent lobby garage", () => {
       },
       new SoundSettings(),
     );
-    lobby.paintGarageThumbnails();
+    lobby.prepareGarage();
     stage.setActive.mockClear();
     lobby.show();
     expect(stage.setActive).not.toHaveBeenCalled();

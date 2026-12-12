@@ -1,6 +1,6 @@
 # Desktop app
 
-The desktop app is the same game client in its own Electron window. It opens on the Lobby, dials the WebSocket server baked in when it was built (`RACING_SERVER_URL`), and from there a driver plays exactly as in the browser. The Lobby header looks different: the browser's "Download for macOS, Windows & Linux" link is gone, and an update control shows the installed version.
+The desktop app runs the same game client in its own Electron window. It connects to the WebSocket server selected at build time (`RACING_SERVER_URL`) while the game loads. The Lobby header replaces the browser's download link with an update control showing the installed version.
 
 ## Sub-features
 
@@ -16,7 +16,7 @@ The desktop app is the same game client in its own Electron window. It opens on 
 
 ## How to get to it (user POV)
 
-- Developer: `RACING_SERVER_URL=<ws url> npm run desktop:build`, then `npm run desktop:start`. The app opens on the Lobby.
+- Developer: `RACING_SERVER_URL=<ws url> npm run desktop:build`, then `npm run desktop:start`. Choose `Garage` after the [intro](./cinematic-intro.md) or open directly into the Lobby with reduced motion.
 - Player: install the release for their OS and launch `Sunset Ridge Racing`.
 - In the app: the Lobby header's update control (`v<version> · …`), then the same Lobby → Race Setup → `Create & Race` path as [Rooms](./rooms.md).
 
@@ -48,6 +48,6 @@ Journey: `scripts/verify.sh run desktop-app` (real build in Electron, one driver
 - At runtime, `RACING_SERVER_URL` from the shell or the repo-root `.env` beats the baked `config.json`. An unpackaged app loads `../../.env` relative to `desktop/dist`. The journey strips the variable, and its build copy has no `.env` next to it, so only the baked URL can win. A manual `desktop:start` in a checkout with a `.env` may dial another server.
 - `npm ci` can leave `node_modules/electron` without its binary: no `dist/` and no `path.txt`. `node_modules/electron/install.js` uses Node's `fetch`, which ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set. Without it, the agent sandbox's proxy fails with `TypeError: fetch failed`.
 - The slot server is `8190 + 10·slot` (slot 9 is `8280`). Read it from `j.env.server` and never hard-code it.
-- The HUD paints before the GPU's first scene frame, so an early in-Room screenshot shows the HUD over black. The journey waits until the middle of the window is no longer flat black. The `Loading Sunset Ridge` splash (`.game-loading`) likewise covers the Lobby until the garage model loads.
+- The HUD paints before a new circuit is ready. Wait for the circuit canvas to reach full opacity and confirm the middle of the window has scenery. At startup the loading screen covers the Lobby until the driver chooses the Garage or goes straight to a Room.
 - Electron pages are not harness players: `j.shot`, `j.aria` and `j.received` do not see them. The journey writes its own `desktop-*` evidence and `failure-desktop.png`, then closes Electron (and kills the recorded PID if it is still alive) in a `finally`.
 - When the last driver leaves, the server closes the Room: the list reads `NO OPEN ROOMS` and the `rooms` row is deleted. Assert the row while the driver is still in the Room, as the journey does.

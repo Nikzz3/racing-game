@@ -88,7 +88,7 @@
   align-items: center;
   gap: 6px 7px;
   padding: 10px 10px 9px;
-  background: #24262dcc;
+  background: #202c3aee;
   border: 1px solid #ffffff19;
   border-radius: 2px;
   transition:
@@ -125,11 +125,11 @@
   color: #6d6f76;
 }
 .medal-target[data-state="unearned"] .medal-target-time {
-  color: #77797f;
+  color: #a1aebf;
 }
 .medal-target[data-state="next"] {
   border-color: var(--accent);
-  background: #efad6512;
+  background: #ff582a12;
   color: var(--accent);
 }
 .medal-target[data-state="next"] .medal-target-time {
@@ -182,10 +182,14 @@
 
 /* Garage: locked cars stay browsable, darkened and padlocked, but cannot be selected. */
 .garage-card.locked:not(.active) {
-  color: #5f6168;
+  color: #a6aeb8;
 }
 .garage-card.locked:not(.active):hover {
-  color: #8f8a84;
+  color: #d6dce2;
+}
+.garage-card.locked:not(.active) .garage-card-car {
+  filter: grayscale(0.8);
+  opacity: 0.56;
 }
 .garage-card-lock {
   position: absolute;
@@ -207,7 +211,7 @@
   transition: filter 0.45s ease;
 }
 .lobby-deck.car-locked[data-screen="garage"] .live-car-stage {
-  filter: brightness(0.42) saturate(0.35);
+  filter: brightness(0.78) saturate(0.65);
 }
 .lobby-deck.car-locked .car-slide[data-position="current"] .stage-car {
   filter: brightness(0.3) saturate(0.3) drop-shadow(0 30px 30px #0008);
@@ -221,11 +225,11 @@
   height: 68px;
   display: grid;
   place-items: center;
-  border: 1px solid #efad6573;
+  border: 1px solid #ff582a90;
   border-radius: 50%;
   background: #101114b8;
   box-shadow:
-    0 0 0 10px #efad650d,
+    0 0 0 10px #ff582a0d,
     0 14px 40px #000a;
   backdrop-filter: blur(6px);
   color: var(--accent);
@@ -283,7 +287,7 @@
     font-size: 11px;
   }
   .garage-card-lock {
-    top: -9px;
+    top: -8px;
     right: 50%;
     transform: translateX(50%);
   }

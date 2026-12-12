@@ -1,48 +1,57 @@
+import { VARIANT_LABELS, type Variant } from "@racing/shared";
 import type { ModelLoadProgress } from "../game/models";
+import type { SceneBundle } from "../game/scene";
+import { IntroFlight } from "../game/intro-flight";
+import { CHEAP_RENDER } from "../game/quality";
 
-/** Covers the first asset load and stays up until the garage has drawn. */
+/** Holds the Lobby inert until the driver chooses the Garage or takes the wheel. */
 export class LoadingScreen {
   private readonly element = document.createElement("section");
   private readonly status: HTMLElement;
   private readonly meter: HTMLProgressElement;
   private readonly amount: HTMLElement;
   private readonly lobby: HTMLElement | null;
+  private readonly drive: HTMLButtonElement;
+  private readonly garage: HTMLButtonElement;
+  private flight: IntroFlight | null = null;
   private closed = false;
+  private readonly motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 
-  constructor(host: HTMLElement) {
+  constructor(
+    host: HTMLElement,
+    private readonly onClose?: () => void,
+  ) {
     this.lobby = host.querySelector(".lobby");
     if (this.lobby) this.lobby.inert = true;
     this.element.className = "game-loading";
     this.element.setAttribute("aria-label", "Loading Sunset Ridge");
     this.element.innerHTML = `
-      <svg class="loading-landscape" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <defs>
-          <linearGradient id="loading-sky" x2="0" y2="1"><stop stop-color="#344856"/><stop offset=".6" stop-color="#c59073"/><stop offset="1" stop-color="#edbb81"/></linearGradient>
-          <linearGradient id="loading-road" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7c8587"/><stop offset="1" stop-color="#303f49"/></linearGradient>
-        </defs>
-        <path fill="url(#loading-sky)" d="M0 0h1440v900H0z"/>
-        <circle cx="1050" cy="342" r="106" fill="#f8d5a1"/>
-        <path fill="#8d8582" d="m0 464 185-160 122 94 221-216 240 221 152-72 215 156 197-201 108 102v512H0z"/>
-        <path fill="#616d72" d="m0 527 253-172 154 101 186-61 165 139 202-132 211 135 174-31 95 44v350H0z"/>
-        <path fill="#3c525a" d="m0 616 242-113 239 72 197-99 309 147 224-96 229 149v224H0z"/>
-        <path fill="#233b43" d="m0 674 245 61 370-182 273 106 195 22 357 153v66H0z"/>
-        <path d="M675 527c125 19 225 57 167 98-62 44-337 71-243 125 75 44 309 9 420 74 37 22 52 49 43 96" fill="none" stroke="#b4b0a0" stroke-width="55"/>
-        <path d="M675 527c125 19 225 57 167 98-62 44-337 71-243 125 75 44 309 9 420 74 37 22 52 49 43 96" fill="none" stroke="url(#loading-road)" stroke-width="47"/>
-        <path d="M675 527c125 19 225 57 167 98-62 44-337 71-243 125 75 44 309 9 420 74 37 22 52 49 43 96" fill="none" stroke="#e7c68b" stroke-width="2" stroke-dasharray="13 15"/>
-        <path fill="#172e35" d="m0 699 137 50 115-17 115 61 217 107H0zm1261-1 31-78 31 78h-18v55h-26v-55zm85 86 40-108 40 108h-24v70h-32v-70z"/>
-      </svg>
+      <div class="intro-world" aria-hidden="true"></div>
+      <div class="loading-landscape" aria-hidden="true"></div>
       <div class="loading-shade" aria-hidden="true"></div>
-      <div class="loading-title"><img src="${import.meta.env.BASE_URL}favicon.svg" width="46" height="46" alt=""/><h1>Sunset<br>Ridge</h1></div>
+      <div class="intro-bug" aria-hidden="true"><img src="${import.meta.env.BASE_URL}favicon.svg" width="56" height="48" alt=""/></div>
+      <div class="intro-copy">
+        <h1 class="intro-title">Sunset<br>Ridge<span>Racing</span></h1>
+        <div class="intro-actions" hidden>
+          <button type="button" class="intro-drive" disabled><span>Drive now</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></button>
+          <button type="button" class="intro-garage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21V7l10-4 10 4v14M6 21V10h12v11M6 14h12M6 18h12"/></svg> Garage</button>
+        </div>
+      </div>
       <div class="loading-footer">
         <div class="loading-activity">
           <div class="loading-status-row"><span class="loading-status" role="status" aria-live="polite">Loading your garage</span><span class="loading-amount" aria-hidden="true"></span></div>
           <progress class="loading-meter" aria-label="Garage model download"></progress>
           <div class="loading-error-actions" hidden><button type="button" data-loading-retry>Try again</button><button type="button" data-loading-continue>Continue without 3D</button></div>
         </div>
+        <button type="button" class="intro-skip" hidden>Skip intro <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 10 7-10 7V5Zm14 0v14"/></svg></button>
+        <div class="intro-setup" hidden><strong></strong> <span></span></div>
       </div>`;
     this.status = this.element.querySelector(".loading-status")!;
     this.meter = this.element.querySelector("progress")!;
     this.amount = this.element.querySelector(".loading-amount")!;
+    this.drive = this.element.querySelector(".intro-drive")!;
+    this.garage = this.element.querySelector(".intro-garage")!;
+    this.garage.onclick = () => this.dismiss();
     this.element.querySelector<HTMLButtonElement>("[data-loading-retry]")!.onclick = () =>
       location.reload();
     this.element.querySelector<HTMLButtonElement>("[data-loading-continue]")!.onclick = () =>
@@ -76,14 +85,98 @@ export class LoadingScreen {
     this.element.querySelector<HTMLElement>(".loading-error-actions")!.hidden = false;
   }
 
+  play(variant: Variant, drive: () => void): void {
+    if (CHEAP_RENDER || !this.motion || this.motion.matches || this.closed) {
+      this.dismiss();
+      return;
+    }
+    const skip = this.element.querySelector<HTMLButtonElement>(".intro-skip")!;
+    const setup = this.element.querySelector<HTMLElement>(".intro-setup")!;
+    const land = () => {
+      const focused = document.activeElement === skip;
+      skip.hidden = true;
+      this.element.dataset.state = "grid";
+      this.element.querySelector<HTMLElement>(".intro-actions")!.hidden = false;
+      setup.hidden = false;
+      setup.querySelector("strong")!.textContent = VARIANT_LABELS[variant];
+      setup.querySelector("span")!.textContent = "Sunset Ridge Circuit";
+      if (focused) (this.drive.disabled ? this.garage : this.drive).focus();
+    };
+    try {
+      this.flight = new IntroFlight(
+        this.element.querySelector(".intro-world")!,
+        variant,
+        land,
+        () => this.dismiss(),
+      );
+    } catch (error) {
+      console.warn("Circuit flyover unavailable", error);
+      this.dismiss();
+      return;
+    }
+    this.element.setAttribute("aria-label", "Sunset Ridge Racing");
+    this.element.dataset.state = "flying";
+    this.element.querySelector<HTMLElement>(".loading-activity")!.hidden = true;
+    skip.hidden = false;
+    skip.onclick = () => this.flight?.skip();
+    this.drive.onclick = drive;
+    window.addEventListener("keydown", this.key);
+    this.motion.addEventListener("change", this.reducedMotion);
+  }
+
+  setConnection(connected: boolean, joining: boolean): void {
+    this.garage.disabled = joining;
+    this.drive.disabled = !connected || joining;
+    this.drive.querySelector("span")!.textContent = joining
+      ? "Joining…"
+      : connected
+        ? "Drive now"
+        : "Offline";
+  }
+
+  private key = (event: KeyboardEvent): void => {
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Escape") {
+      if (this.element.dataset.state === "flying") this.flight?.skip();
+      else this.garage.click();
+    } else if (
+      (event.key === "Enter" || event.key === " ") &&
+      !(event.target instanceof HTMLButtonElement)
+    ) {
+      event.preventDefault();
+      if (this.element.dataset.state === "flying") this.flight?.skip();
+      else this.drive.click();
+    }
+  };
+
+  private reducedMotion = (event: MediaQueryListEvent): void => {
+    if (event.matches && this.element.dataset.state === "flying") this.flight?.skip();
+  };
+
+  /** Transfer the live circuit only after the server accepts the new Room. */
+  takeWorld(): SceneBundle | undefined {
+    if (!this.flight) return undefined;
+    const world = this.flight.takeWorld();
+    this.flight = null;
+    this.dismiss();
+    return world;
+  }
+
   dismiss(): void {
     if (this.closed) return;
     this.closed = true;
-    if (this.lobby) this.lobby.inert = false;
+    this.onClose?.();
+    window.removeEventListener("keydown", this.key);
+    this.motion?.removeEventListener("change", this.reducedMotion);
+    if (!this.flight && this.lobby) this.lobby.inert = false;
     this.element.setAttribute("aria-hidden", "true");
     this.element.inert = true;
     this.element.classList.add("is-ready");
     // A timeout also removes the overlay when transitions are disabled.
-    window.setTimeout(() => this.element.remove(), 320);
+    window.setTimeout(() => {
+      this.flight?.dispose();
+      if (this.flight && this.lobby) this.lobby.inert = false;
+      this.element.remove();
+    }, 320);
   }
 }

@@ -43,6 +43,7 @@ Keep implementation details out of the map. Name only player paths, stable handl
 
 ## Features
 
+- [Cinematic intro](./cinematic-intro.md) covers the flyover, quick start, portrait skip and reduced motion in `garage-and-circuits`.
 - [Garage and circuits](./garage-and-circuits.md) covers car and circuit carousels, car persistence, locked cars, progress steps, and the chosen circuit reaching the Room. Journey: `garage-and-circuits`.
 - [Rooms](./rooms.md) covers creating, listing, joining and leaving a Room, seeing other drivers, and reconnecting. Journey: `rooms`.
 - [Laps and leaderboard](./laps-and-leaderboard.md) covers driving a Plausible Lap, lap timing and Checkpoints on the HUD, Respawn, Track Records in Postgres, and the leaderboard. Journey: `laps-and-leaderboard`.

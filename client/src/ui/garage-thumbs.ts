@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Variant } from "@racing/shared";
 import { getModel } from "../game/models";
-import { createCarMesh } from "../game/car";
+import { createCarMesh, disposeCarMesh } from "../game/car";
 import { disposeRenderer } from "../game/scene";
 import { renderQuality } from "../game/quality";
 
@@ -34,7 +34,7 @@ export function renderVariantThumbnails(
     renderer.setSize(720, 420);
     renderer.setPixelRatio(1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.55;
+    renderer.toneMappingExposure = 1.25;
     scene.add(new THREE.HemisphereLight(0xffffff, 0x788472, 2.4));
     const key = new THREE.DirectionalLight(0xfff1d5, 4);
     key.position.set(-4, 7, 5);
@@ -42,7 +42,7 @@ export function renderVariantThumbnails(
     const fill = new THREE.DirectionalLight(0xbce0ff, 2);
     fill.position.set(4, 3, -4);
     scene.add(fill);
-    camera.position.set(3.8, 2.9, 4.8);
+    camera.position.set(4.4, 1.95, 3.3);
     camera.lookAt(0, 0.8, 0);
     defer(next);
   };
@@ -57,6 +57,7 @@ export function renderVariantThumbnails(
       scene.add(car);
       renderer.render(scene, camera);
       scene.remove(car);
+      disposeCarMesh(car);
       // toBlob copies the canvas now; only the PNG encoding happens later.
       renderer.domElement.toBlob((blob) => {
         if (blob) onImage(variant, URL.createObjectURL(blob));
