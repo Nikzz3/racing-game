@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import type { QualityTier } from "./quality";
 
 export interface SkyColors {
   zenith: number;
@@ -26,8 +27,58 @@ function noiseMap(): THREE.DataTexture {
 }
 
 const grain = noiseMap();
+const reflectionMaps = new Map<string, THREE.DataTexture>();
 
-export function createSky(colors: SkyColors, sunOffset: THREE.Vector3): THREE.Mesh {
+const RIDGE_SECTORS = 8;
+const RIDGE_DETAIL: Record<QualityTier, { sides: number; rings: number }> = {
+  high: { sides: 320, rings: 36 },
+  medium: { sides: 200, rings: 24 },
+  low: { sides: 128, rings: 16 },
+};
+
+function cloudsGlsl(tier: QualityTier): string {
+  if (tier === "low") {
+    return `
+        float clouds(vec2 p) {
+          mat2 turn = mat2(1.62, 1.27, -1.27, 1.62);
+          return noiseAt(p) * .65 + noiseAt(turn * p) * .35;
+        }`;
+  }
+  if (tier === "medium") {
+    return `
+        float clouds(vec2 p) {
+          mat2 turn = mat2(1.62, 1.27, -1.27, 1.62);
+          float f = noiseAt(p) * .54;
+          p = turn * p;
+          f += noiseAt(p) * .29;
+          return f + noiseAt(turn * p) * .17;
+        }`;
+  }
+  return `
+        float clouds(vec2 p) {
+          mat2 turn = mat2(1.62, 1.27, -1.27, 1.62);
+          float f = noiseAt(p) * .48;
+          p = turn * p;
+          f += noiseAt(p) * .27;
+          p = turn * p;
+          f += noiseAt(p) * .15;
+          return f + noiseAt(turn * p) * .10;
+        }`;
+}
+
+export function createSky(
+  colors: SkyColors,
+  sunOffset: THREE.Vector3,
+  tier: QualityTier = "high",
+): THREE.Mesh {
+  const vapourPass =
+    tier === "low"
+      ? ""
+      : `
+          float vapour = clouds(p * vec2(2.1, 6.5) + 17. + drift);
+          float wisps = smoothstep(.5, .78, vapour) * .55;
+          air = mix(air, horizon + glow * halo, wisps);`;
+  const depthTerm = tier === "low" ? "clouds(base)" : "clouds(base) + .09 * (vapour - .5)";
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(1, 32, 16),
     new THREE.ShaderMaterial({
@@ -55,17 +106,7 @@ export function createSky(colors: SkyColors, sunOffset: THREE.Vector3): THREE.Me
         uniform float drift;
         varying vec3 skyDirection;
         float noiseAt(vec2 p) { return texture2D(grain, p / 256.).r; }
-        float clouds(vec2 p) {
-          mat2 turn = mat2(1.62, 1.27, -1.27, 1.62);
-          float f = noiseAt(p) * .45;
-          p = turn * p;
-          f += noiseAt(p) * .25;
-          p = turn * p;
-          f += noiseAt(p) * .14;
-          p = turn * p;
-          f += noiseAt(p) * .09;
-          return f + noiseAt(turn * p) * .07;
-        }
+        ${cloudsGlsl(tier)}
         void main() {
           vec3 d = normalize(skyDirection);
           float h = max(d.y, 0.);
@@ -74,19 +115,23 @@ export function createSky(colors: SkyColors, sunOffset: THREE.Vector3): THREE.Me
           vec3 air = mix(horizon, zenith, 1. - exp(-4.5 * h));
           air += glow * (pow(facing, 6.) * .25 + halo * .44);
           vec2 p = d.xz / (.05 + h);
-          float vapour = clouds(p * vec2(2.1, 6.5) + 17. + drift);
-          float wisps = smoothstep(.5, .78, vapour) * .55;
-          air = mix(air, horizon + glow * halo, wisps);
+          ${vapourPass}
 
-          vec2 base = p * vec2(1.9, 2.3) + vec2(4. + drift, 5.);
-          float depth = clouds(base) + .09 * (vapour - .5);
-          float density = smoothstep(.50, .70, depth) * smoothstep(.025, .14, h);
-          float edge = clouds(base + sunDirection.xz * .32);
-          float direct = smoothstep(-.08, .18, depth - edge);
-          vec3 shade = zenith * .52 + horizon * .11;
-          vec3 rim = horizon * .74 + glow * (.4 + halo * 1.3);
-          vec3 cloud = mix(shade, rim, direct * .75 + (1. - density) * .25);
-          vec3 color = mix(air, cloud, density * .94);
+          vec3 color = air;
+          float horizonFade = smoothstep(.025, .14, h);
+          if (horizonFade > 0.) {
+            vec2 base = p * vec2(1.9, 2.3) + vec2(4. + drift, 5.);
+            float depth = ${depthTerm};
+            float density = smoothstep(.50, .70, depth) * horizonFade;
+            if (density >= 0.001) {
+              float edge = clouds(base + sunDirection.xz * .32);
+              float direct = smoothstep(-.08, .18, depth - edge);
+              vec3 shade = zenith * .52 + horizon * .11;
+              vec3 rim = horizon * .74 + glow * (.4 + halo * 1.3);
+              vec3 cloud = mix(shade, rim, direct * .75 + (1. - density) * .25);
+              color = mix(air, cloud, density * .94);
+            }
+          }
           color += glow * (.64 * pow(facing, 85.) + 1.8 * pow(facing, 640.));
           float sun = smoothstep(.99968, .99975, facing) * step(.0, d.y);
           color = mix(color, disk * 2., sun);
@@ -110,8 +155,11 @@ export function createSky(colors: SkyColors, sunOffset: THREE.Vector3): THREE.Me
   return sky;
 }
 
-/** A small HDR light probe for paint and glass. Three prefilters it once, at first use. */
+/** A small HDR light probe for paint and glass. Cached per look so Three prefilters it once per renderer. */
 export function reflectionMap(colors: SkyColors, sunOffset: THREE.Vector3): THREE.DataTexture {
+  const key = `${colors.zenith}|${colors.horizon}|${colors.glow}|${colors.disk.join(",")}|${sunOffset.x},${sunOffset.y},${sunOffset.z}`;
+  const cached = reflectionMaps.get(key);
+  if (cached) return cached;
   const width = 256,
     height = width / 2;
   const pixels = new Uint16Array(width * height * 4);
@@ -164,6 +212,7 @@ export function reflectionMap(colors: SkyColors, sunOffset: THREE.Vector3): THRE
   );
   texture.mapping = THREE.EquirectangularReflectionMapping;
   texture.needsUpdate = true;
+  reflectionMaps.set(key, texture);
   return texture;
 }
 
@@ -192,12 +241,13 @@ export function createRidges(
   colors: SkyColors,
   sunOffset: THREE.Vector3,
   fog: THREE.Fog,
-  low: boolean,
-): THREE.Mesh {
-  const sides = low ? 400 : 720,
-    rings = low ? 56 : 96;
-  const geometry = new THREE.PlaneGeometry(1, 1, sides, rings);
-  const positions = geometry.getAttribute("position");
+  quality: QualityTier | boolean = "high",
+): THREE.Group | null {
+  if (fog.far < 300) return null;
+  const tier: QualityTier = typeof quality === "boolean" ? (quality ? "low" : "high") : quality;
+  const { sides, rings } = RIDGE_DETAIL[tier];
+  const full = new THREE.PlaneGeometry(1, 1, sides, rings);
+  const positions = full.getAttribute("position");
   for (let i = 0; i < positions.count; i++) {
     const a = -(positions.getX(i) + 0.5) * 2 * Math.PI;
     const r = 450 + 1170 * (0.5 - positions.getY(i));
@@ -218,7 +268,25 @@ export function createRidges(
       (0.72 + noise(z / 270, x / 380) * 0.63);
     positions.setXYZ(i, x, Math.max(altitude - 22, Math.min((r - 458) * 0.11, 18)), z);
   }
-  geometry.computeVertexNormals();
+  full.computeVertexNormals();
+  const normals = full.getAttribute("normal");
+  const stride = sides + 1;
+  // Blend the wrap seam normals so sector 0 and sector 7 shade seamlessly together.
+  const seam = new THREE.Vector3();
+  for (let row = 0; row <= rings; row++) {
+    const first = row * stride;
+    const last = first + sides;
+    seam
+      .set(
+        normals.getX(first) + normals.getX(last),
+        normals.getY(first) + normals.getY(last),
+        normals.getZ(first) + normals.getZ(last),
+      )
+      .normalize();
+    normals.setXYZ(first, seam.x, seam.y, seam.z);
+    normals.setXYZ(last, seam.x, seam.y, seam.z);
+  }
+
   const material = new THREE.ShaderMaterial({
     uniforms: {
       sunDirection: { value: sunOffset.clone().normalize() },
@@ -262,15 +330,63 @@ export function createRidges(
         color += glow * pow(towardSun, 90.) * .37;
         float floorMist = smoothstep(85., 510., length(ray)) * exp(-max(vPosition.y-20.,0.) * .021);
         color = mix(color,horizon*.61, floorMist * .87);
-        if(visibility < 300.) color = mix(color,horizon,smoothstep(80., 310., length(ray)));
         gl_FragColor = vec4(color,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
     `,
   });
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = "ridges";
-  mesh.userData.owned = true;
-  return mesh;
+
+  const group = new THREE.Group();
+  group.name = "ridges";
+  const sectorSides = sides / RIDGE_SECTORS;
+  const localStride = sectorSides + 1;
+  const vertexCount = localStride * (rings + 1);
+  const indexCount = sectorSides * rings * 6;
+  for (let s = 0; s < RIDGE_SECTORS; s++) {
+    const c0 = s * sectorSides;
+    const sectorPos = new Float32Array(vertexCount * 3);
+    const sectorNorm = new Float32Array(vertexCount * 3);
+    for (let row = 0; row <= rings; row++) {
+      for (let lc = 0; lc <= sectorSides; lc++) {
+        const src = row * stride + c0 + lc;
+        const dst3 = (row * localStride + lc) * 3;
+        sectorPos[dst3] = positions.getX(src);
+        sectorPos[dst3 + 1] = positions.getY(src);
+        sectorPos[dst3 + 2] = positions.getZ(src);
+        sectorNorm[dst3] = normals.getX(src);
+        sectorNorm[dst3 + 1] = normals.getY(src);
+        sectorNorm[dst3 + 2] = normals.getZ(src);
+      }
+    }
+    const indices = new Uint16Array(indexCount);
+    let k = 0;
+    for (let row = 0; row < rings; row++) {
+      for (let lc = 0; lc < sectorSides; lc++) {
+        const a = row * localStride + lc;
+        const b = a + 1;
+        const c = a + localStride;
+        const d = c + 1;
+        indices[k++] = a;
+        indices[k++] = c;
+        indices[k++] = b;
+        indices[k++] = c;
+        indices[k++] = d;
+        indices[k++] = b;
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(sectorPos, 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(sectorNorm, 3));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = `ridges_${s}`;
+    // Draw after opaque terrain/track/forest, before sky (1000), so Early-Z skips occluded ridge pixels.
+    mesh.renderOrder = 900;
+    mesh.userData.owned = true;
+    group.add(mesh);
+  }
+  full.dispose();
+  return group;
 }

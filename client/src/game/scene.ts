@@ -60,6 +60,10 @@ const FOLLOW_DISTANCE = 10;
 const EYE_HEIGHT = 4.6;
 const look = new THREE.Vector3();
 const eye = new THREE.Vector3();
+const sunForward = new THREE.Vector3();
+const sunRight = new THREE.Vector3();
+const sunUp = new THREE.Vector3();
+const sunTarget = new THREE.Vector3();
 
 export function createScene(
   container: HTMLElement,
@@ -67,19 +71,19 @@ export function createScene(
   preset: ScenePreset = "sunset",
 ): SceneBundle {
   const { sun: light, sky, fog, hemisphere } = LOOKS[preset];
+  const quality = renderQuality();
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(sky.horizon);
   scene.fog = new THREE.Fog(sky.horizon, fog.near, fog.far);
-  scene.add(createSky(sky, light.offset));
+  scene.add(createSky(sky, light.offset, quality.tier));
   scene.environment = reflectionMap(sky, light.offset);
   scene.environmentIntensity = 0.62;
   const camera = new THREE.PerspectiveCamera(
     64,
     container.clientWidth / Math.max(1, container.clientHeight),
     0.5,
-    2400,
+    fog.far < 300 ? fog.far + 40 : 1750,
   );
-  const quality = renderQuality();
   const renderer = raceRenderer(quality);
   renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio));
   renderer.setSize(container.clientWidth, container.clientHeight);
@@ -90,12 +94,14 @@ export function createScene(
   const sun = new THREE.DirectionalLight(light.color, light.intensity);
   sun.position.copy(light.offset);
   sun.castShadow = quality.shadows;
-  sun.shadow.mapSize.set(1024, 1024);
+  const shadowSize = quality.tier === "high" ? 1024 : 512;
+  const shadowExtent = quality.tier === "high" ? 48 : 42;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
   Object.assign(sun.shadow.camera, {
-    left: -65,
-    right: 65,
-    top: 65,
-    bottom: -65,
+    left: -shadowExtent,
+    right: shadowExtent,
+    top: shadowExtent,
+    bottom: -shadowExtent,
     near: 1,
     far: 400,
   });
@@ -104,13 +110,15 @@ export function createScene(
   scene.add(sun, sun.target);
   // Textures upload per context, so a new race picks up a lowered tier's filtering.
   setTextureAnisotropy(quality.anisotropy);
-  const terrain = valley(samples);
-  const low = quality.tier === "low";
-  scene.add(
-    terrain.ground,
-    createRidges(sky, light.offset, scene.fog, low),
-    treeline(terrain, sun, low),
-  );
+  const terrain = valley(samples, undefined, quality.tier);
+  const ridges = createRidges(sky, light.offset, scene.fog, quality.tier);
+  // Group static terrain, forest and ridges under a plain Object3D container so
+  // scene-level Group lookups (e.g. car meshes) keep seeing only dynamic actors.
+  const scenery = new THREE.Object3D();
+  scenery.name = "scenery";
+  scenery.add(terrain.ground, treeline(terrain, sun, quality.tier));
+  if (ridges) scenery.add(ridges);
+  scene.add(scenery);
   scatterEnvironment(scene, samples, multiDraw, terrain.heightAt);
   // Everything added so far stays put; only the sun and its target follow the car.
   // The root never moves either, so it stops re-forcing every descendant's update.
@@ -151,7 +159,7 @@ function raceRenderer(quality: RenderQuality): THREE.WebGLRenderer {
     powerPreference: "high-performance",
   });
   renderer.shadowMap.enabled = quality.shadows;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
   const created = { renderer, quality, lost: false };
@@ -166,7 +174,7 @@ export function disposeRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.forceContextLoss();
   renderer.dispose();
 }
-/** Releases what the world built for itself; the race renderer and the asset library stay. */
+/** Releases what the world built for itself; the race renderer, cached env maps and asset library stay. */
 export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
   scene.traverse((part) => {
     if (part instanceof THREE.InstancedMesh || part instanceof THREE.BatchedMesh) part.dispose();
@@ -175,7 +183,7 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
       disposeMaterials(part.material);
     }
   });
-  scene.environment?.dispose();
+  scene.environment = null;
   sun.shadow.dispose();
   renderer.renderLists.dispose();
   // Free the full-screen drawing buffer until the next race sizes it again.
@@ -183,6 +191,27 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
   scene.clear();
 }
 export function updateSun({ sun, sunOffset }: SceneBundle, x: number, z: number): void {
+  const width = sun.shadow.camera.right - sun.shadow.camera.left;
+  const texel = sun.shadow.mapSize.x > 0 && width > 0 ? width / sun.shadow.mapSize.x : 0;
+  if (texel > 0) {
+    sunForward.copy(sunOffset).normalize();
+    sunRight.crossVectors(THREE.Object3D.DEFAULT_UP, sunForward);
+    if (sunRight.lengthSq() < 1e-8) sunRight.set(1, 0, 0);
+    else sunRight.normalize();
+    sunUp.crossVectors(sunForward, sunRight);
+    sunTarget.set(x, 0, z);
+    const u = Math.round(sunTarget.dot(sunRight) / texel) * texel;
+    const v = Math.round(sunTarget.dot(sunUp) / texel) * texel;
+    const w = sunTarget.dot(sunForward);
+    sunTarget
+      .set(0, 0, 0)
+      .addScaledVector(sunRight, u)
+      .addScaledVector(sunUp, v)
+      .addScaledVector(sunForward, w);
+    sun.target.position.copy(sunTarget);
+    sun.position.copy(sunTarget).add(sunOffset);
+    return;
+  }
   sun.position.set(x + sunOffset.x, sunOffset.y, z + sunOffset.z);
   sun.target.position.set(x, 0, z);
 }
@@ -240,6 +269,7 @@ function scatterEnvironment(
       min: 2,
       range: 4,
       shadow: true,
+      receiveShadow: true,
     },
     {
       names: ["rock_largeA", "rock_largeC", "rock_largeE"],
@@ -248,7 +278,8 @@ function scatterEnvironment(
       clearance: 28,
       min: 2,
       range: 5,
-      shadow: true,
+      shadow: false,
+      receiveShadow: false,
     },
     {
       names: ["grass_large", "flower_redA", "flower_yellowA"],
@@ -258,6 +289,7 @@ function scatterEnvironment(
       min: 1,
       range: 1,
       shadow: false,
+      receiveShadow: false,
     },
   ];
   const position = new THREE.Vector3(),
@@ -281,12 +313,14 @@ function scatterEnvironment(
       const model = getModel(`nature:${name}`);
       if (!model) continue;
       const group = instancedFromModel(model, matrices, spec.shadow, multiDraw);
+      group.name = `nature:${name}`;
       // Tint instances only. The Blender surfaces also appear under showroom lighting.
-      for (const part of group.children) {
-        if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) continue;
+      group.traverse((part) => {
+        if (!spec.receiveShadow && part instanceof THREE.Mesh) part.receiveShadow = false;
+        if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) return;
         const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
         for (let i = 0; i < count; i++) part.setColorAt(i, spec.tint);
-      }
+      });
       scene.add(group);
     }
   }
