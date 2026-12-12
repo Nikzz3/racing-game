@@ -18,7 +18,9 @@ beforeAll(async () => {
   await mkdir(join(directory, "models"));
   await writeFile(join(directory, "index.html"), "<!doctype html><title>Sunset Ridge</title>");
   await writeFile(join(directory, "assets", "index-DAASEgex.js"), SCRIPT);
+  await writeFile(join(directory, "assets", "icon.png"), Buffer.alloc(4096, 9));
   await writeFile(join(directory, "models", "track.glb"), Buffer.alloc(4096, 7));
+  await writeFile(join(directory, "models", "runtime.wasm"), Buffer.alloc(4096, 5));
   server = createServer(createHttpHandler(directory));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -73,22 +75,33 @@ describe("static client compression", () => {
     });
   }
 
-  it("gzips text assets for clients that accept it", async () => {
+  it("gzips text, glb and wasm assets for clients that accept it", async () => {
     const { headers, body } = await raw("/assets/index-DAASEgex.js", "gzip, deflate, br");
     expect(headers["content-encoding"]).toBe("gzip");
     expect(headers.vary).toBe("Accept-Encoding");
     expect(body.length).toBeLessThan(SCRIPT.length / 4);
     expect(gunzipSync(body).toString()).toBe(SCRIPT);
+
+    for (const [path, fill] of [
+      ["/models/track.glb", 7],
+      ["/models/runtime.wasm", 5],
+    ] as const) {
+      const res = await raw(path, "gzip");
+      expect(res.headers["content-encoding"]).toBe("gzip");
+      expect(res.headers.vary).toBe("Accept-Encoding");
+      expect(res.body.length).toBeLessThan(4096);
+      expect(gunzipSync(res.body)).toEqual(Buffer.alloc(4096, fill));
+    }
   });
 
-  it("sends identity bytes when gzip is absent or refused, and never gzips models", async () => {
+  it("sends identity bytes when gzip is absent or refused, and never gzips images", async () => {
     for (const encoding of ["identity", "gzip;q=0, br"]) {
       const { headers, body } = await raw("/assets/index-DAASEgex.js", encoding);
       expect(headers["content-encoding"]).toBeUndefined();
       expect(body.toString()).toBe(SCRIPT);
     }
-    const model = await raw("/models/track.glb", "gzip");
-    expect(model.headers["content-encoding"]).toBeUndefined();
-    expect(model.body.length).toBe(4096);
+    const image = await raw("/assets/icon.png", "gzip");
+    expect(image.headers["content-encoding"]).toBeUndefined();
+    expect(image.body.length).toBe(4096);
   });
 });

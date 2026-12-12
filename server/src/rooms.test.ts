@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { dailyChallenge } from "@racing/shared";
 import { pool } from "./db";
-import { createPlayer, RoomManager, ROOM_TTL_MS } from "./rooms";
+import { createPlayer, RoomManager, ROOM_TTL_MS, SNAPSHOT_KEEPALIVE_MS } from "./rooms";
 import { MAX_BUFFERED_BYTES } from "./transport";
 
 vi.mock("./db", () => ({ pool: { query: vi.fn() } }));
@@ -99,7 +99,7 @@ function socket(bufferedAmount: number) {
   const ws = {
     readyState: WebSocket.OPEN,
     bufferedAmount,
-    send: (data: string) => sent.push(data),
+    send: (data: string | Buffer) => sent.push(typeof data === "string" ? data : data.toString()),
   } as unknown as WebSocket;
   return { ws, sent };
 }
@@ -121,5 +121,51 @@ describe("snapshot delivery", () => {
 
     room.broadcast({ type: "left" });
     expect(stalled.sent).toEqual([JSON.stringify({ type: "left" })]);
+  });
+
+  it("quantizes coordinates, rotation, speed and timestamp in snapshots", () => {
+    const manager = new RoomManager();
+    const room = manager.create("Race", "medium");
+    const driver = createPlayer("a", socket(0).ws);
+    manager.join(driver, room.id);
+    driver.x = 12.3456789;
+    driver.y = -0.001;
+    driver.z = -210.987654;
+    driver.rot = 1.5707963267;
+    driver.speed = 34.56789;
+    driver.stateT = 123456.789;
+
+    const [snap] = room.snapshot();
+    expect(snap.x).toBe(12.35);
+    expect(snap.y).toBe(0);
+    expect(Object.is(snap.y, 0)).toBe(true);
+    expect(snap.z).toBe(-210.99);
+    expect(snap.rot).toBe(1.571);
+    expect(snap.speed).toBe(34.57);
+    expect(snap.t).toBe(123457);
+  });
+
+  it("skips idle snapshot broadcasts until marked dirty or the 1 Hz keepalive elapses", () => {
+    const manager = new RoomManager();
+    const room = manager.create("Race", "medium");
+    const client = socket(0);
+    manager.join(createPlayer("a", client.ws), room.id);
+
+    room.broadcastSnapshot(1_000);
+    expect(client.sent).toHaveLength(1);
+
+    // Idle ticks within the keepalive interval do not broadcast.
+    room.broadcastSnapshot(1_050);
+    room.broadcastSnapshot(1_000 + SNAPSHOT_KEEPALIVE_MS - 1);
+    expect(client.sent).toHaveLength(1);
+
+    // Keepalive fires once SNAPSHOT_KEEPALIVE_MS has elapsed.
+    room.broadcastSnapshot(1_000 + SNAPSHOT_KEEPALIVE_MS);
+    expect(client.sent).toHaveLength(2);
+
+    // Marking dirty sends immediately on the very next 50 ms tick.
+    room.markSnapshotDirty();
+    room.broadcastSnapshot(1_000 + SNAPSHOT_KEEPALIVE_MS + 50);
+    expect(client.sent).toHaveLength(3);
   });
 });

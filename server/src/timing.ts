@@ -1,10 +1,98 @@
 import { CHECKPOINT_PENALTY_MS, reachedCheckpoint, type TrackSample } from "@racing/shared";
 
-/** Server wall-clock time (ms) plus world x/z. */
-interface WindowSample {
-  t: number;
-  x: number;
-  z: number;
+const INITIAL_WINDOW_CAPACITY = 64;
+
+/**
+ * Fixed-stride ring buffer of recent plausibility samples. Stores timestamps and
+ * precomputed segment lengths so appending and trimming are O(1) with zero
+ * per-sample object allocations or duplicate distance calculations.
+ */
+export class SampleWindow {
+  private times = new Float64Array(INITIAL_WINDOW_CAPACITY);
+  /** Distance from the previous sample into the sample at the same slot. */
+  private segs = new Float64Array(INITIAL_WINDOW_CAPACITY);
+  private head = 0;
+  private count = 0;
+  private lastX = 0;
+  private lastZ = 0;
+  distance = 0;
+
+  get length(): number {
+    return this.count;
+  }
+
+  get oldestT(): number {
+    return this.times[this.head];
+  }
+
+  push(t: number, x: number, z: number): number {
+    if (this.count === 0) {
+      this.head = 0;
+      this.times[0] = t;
+      this.segs[0] = 0;
+      this.lastX = x;
+      this.lastZ = z;
+      this.count = 1;
+      this.distance = 0;
+      return 0;
+    }
+    const dx = x - this.lastX;
+    const dz = z - this.lastZ;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    this.lastX = x;
+    this.lastZ = z;
+    if (this.count === this.times.length) this.grow();
+    const mask = this.times.length - 1;
+    const tail = (this.head + this.count) & mask;
+    this.times[tail] = t;
+    this.segs[tail] = dist;
+    this.count++;
+    this.distance += dist;
+    return this.distance;
+  }
+
+  trim(cutoffT: number): number {
+    const mask = this.times.length - 1;
+    while (this.count > 1 && this.times[this.head] < cutoffT) {
+      this.head = (this.head + 1) & mask;
+      this.count--;
+      this.distance -= this.segs[this.head];
+    }
+    if (this.count <= 1 || this.distance < 0) this.distance = 0;
+    return this.distance;
+  }
+
+  reset(): void {
+    this.head = 0;
+    this.count = 0;
+    this.distance = 0;
+  }
+
+  resetTo(t: number, x: number, z: number): void {
+    this.head = 0;
+    this.count = 1;
+    this.times[0] = t;
+    this.segs[0] = 0;
+    this.lastX = x;
+    this.lastZ = z;
+    this.distance = 0;
+  }
+
+  private grow(): void {
+    const oldCap = this.times.length;
+    const newCap = oldCap * 2;
+    const newTimes = new Float64Array(newCap);
+    const newSegs = new Float64Array(newCap);
+    const mask = oldCap - 1;
+    for (let i = 0; i < this.count; i++) {
+      const idx = (this.head + i) & mask;
+      newTimes[i] = this.times[idx];
+      newSegs[i] = this.segs[idx];
+    }
+    this.times = newTimes;
+    this.segs = newSegs;
+    this.head = 0;
+  }
 }
 
 export interface TimingState {
@@ -22,7 +110,7 @@ export interface TimingState {
   lastLapMs: number | null;
   bestLapMs: number | null;
   /** Recent samples of the lap in progress; reset on lap start and Respawn. */
-  windowSamples: WindowSample[];
+  windowSamples: SampleWindow;
   /** Path length through `windowSamples`, kept as they come and go so a sample costs O(1). */
   windowDistance: number;
   /** Set once any window violates the speed bound; cleared on lap start and Respawn. */
@@ -42,7 +130,7 @@ export function createTiming(): TimingState {
     laps: 0,
     lastLapMs: null,
     bestLapMs: null,
-    windowSamples: [],
+    windowSamples: new SampleWindow(),
     windowDistance: 0,
     lapImplausible: false,
     spawns: 0,
@@ -58,7 +146,7 @@ export function respawnTiming(t: TimingState): void {
   t.next = 0;
   t.lapStartT = null;
   t.penaltyMs = 0;
-  t.windowSamples = [];
+  t.windowSamples.reset();
   t.windowDistance = 0;
   t.lapImplausible = false;
   t.spawnPending = true;
@@ -105,11 +193,9 @@ const SPEED_TOLERANCE = 1.1;
  */
 const MIN_WINDOW_MS = 250;
 
-const hop = (a: WindowSample, b: WindowSample): number => Math.hypot(b.x - a.x, b.z - a.z);
-
 function exceedsSpeedBound(t: TimingState, now: number, maxSpeedMs: number): boolean {
   if (t.windowSamples.length < 2) return false;
-  const windowMs = Math.max(now - t.windowSamples[0].t, MIN_WINDOW_MS);
+  const windowMs = Math.max(now - t.windowSamples.oldestT, MIN_WINDOW_MS);
   return t.windowDistance / (windowMs / 1000) > maxSpeedMs * SPEED_TOLERANCE;
 }
 
@@ -131,21 +217,14 @@ export function updateTiming(
   minLapMs: number,
 ): LapResult | null {
   if (t.lapStartT !== null) {
-    const sample = { t: now, x, z };
-    const last = t.windowSamples.at(-1);
-    if (last) t.windowDistance += hop(last, sample);
-    t.windowSamples.push(sample);
+    t.windowDistance = t.windowSamples.push(now, x, z);
     // Judge before trimming: trimming first can collapse the window to this one
     // sample whenever the gap since the previous sample exceeds the window
     // width, which would let sparse updates teleport any distance per hop.
     if (!t.lapImplausible && exceedsSpeedBound(t, now, maxSpeedMs)) {
       t.lapImplausible = true;
     }
-    while (t.windowSamples.length > 1 && now - t.windowSamples[0].t > PLAUSIBILITY_WINDOW_MS) {
-      const [first, second] = t.windowSamples;
-      t.windowDistance -= hop(first, second);
-      t.windowSamples.shift();
-    }
+    t.windowDistance = t.windowSamples.trim(now - PLAUSIBILITY_WINDOW_MS);
   }
 
   const reached = reachedCheckpoint(checkpoints, t.next, x, z);
@@ -172,7 +251,7 @@ export function updateTiming(
     t.lapStartT = now;
     t.penaltyMs = 0;
     t.lapImplausible = false;
-    t.windowSamples = [{ t: now, x, z }];
+    t.windowSamples.resetTo(now, x, z);
     t.windowDistance = 0;
   }
   t.next = (reached + 1) % checkpoints.length;

@@ -10,6 +10,7 @@ import {
   type ClientMessage,
   type DailyBoard,
   type DailyChallenge,
+  type LeaderboardEntry,
   type RaceFormat,
   type ServerMessage,
 } from "@racing/shared";
@@ -20,7 +21,7 @@ import { fastestReplays, getReplay, submitLap } from "./replay";
 import { createPlayer, RoomManager, type Player } from "./rooms";
 import { SerialQueues } from "./serial";
 import { respawnTiming } from "./timing";
-import { send, sendEncoded } from "./transport";
+import { encodeText, send, sendEncoded } from "./transport";
 
 /** ws hands text frames over as a Buffer, but its `RawData` type also admits an
  *  ArrayBuffer (whose `toString()` is "[object ArrayBuffer]") and Buffer chunks. */
@@ -69,13 +70,47 @@ export class RacingApplication {
    * the broadcasts around it; tick() rolls it over at UTC midnight.
    */
   private daily: DailyBoard = { challenge: dailyChallenge(Date.now()), entries: [] };
+  /** Cached all-time top entries, loaded at startup and refreshed only when a PB persists. */
+  private leaderboard: LeaderboardEntry[] | null = null;
+  private leaderboardLoad: Promise<LeaderboardEntry[]> | null = null;
   /** The room list and leaderboard as last broadcast, so an unchanged one is not sent again. */
   private roomsData = "";
   private leaderboardData = "";
 
   async load(): Promise<void> {
     await this.rooms.load();
-    this.daily = await dailyBoard(this.daily.challenge);
+    const [daily, leaderboard] = await Promise.all([
+      dailyBoard(this.daily.challenge),
+      topEntries(),
+    ]);
+    this.daily = daily;
+    this.leaderboard = leaderboard;
+    this.leaderboardLoad = null;
+  }
+
+  /** Clear the cached leaderboard so the next connect refreshes from Postgres. */
+  invalidateLeaderboard(): void {
+    this.leaderboard = null;
+    this.leaderboardLoad = null;
+  }
+
+  private loadLeaderboard(): Promise<LeaderboardEntry[]> {
+    if (this.leaderboardLoad) return this.leaderboardLoad;
+    const load = topEntries().then(
+      (entries) => {
+        if (this.leaderboardLoad === load) {
+          this.leaderboard = entries;
+          this.leaderboardLoad = null;
+        }
+        return entries;
+      },
+      (error) => {
+        if (this.leaderboardLoad === load) this.leaderboardLoad = null;
+        throw error;
+      },
+    );
+    this.leaderboardLoad = load;
+    return load;
   }
 
   connect(socket: WebSocket): void {
@@ -107,7 +142,21 @@ export class RacingApplication {
       if (room) this.broadcastRooms();
     });
 
-    void topEntries()
+    if (this.leaderboard !== null) {
+      if (socket.readyState === WebSocket.OPEN) {
+        send(socket, {
+          type: "welcome",
+          playerId: player.id,
+          rooms: this.rooms.list(),
+          leaderboard: this.leaderboard,
+          daily: this.daily,
+        });
+        ready = true;
+      }
+      return;
+    }
+
+    void this.loadLeaderboard()
       .catch((error) => {
         console.error("Failed to load welcome leaderboard:", error);
         return [];
@@ -152,6 +201,7 @@ export class RacingApplication {
       case "hello":
         player.name = driverName(message.name);
         player.variant = message.variant;
+        player.room?.markSnapshotDirty();
         return;
       case "createRoom":
         this.join(
@@ -173,6 +223,7 @@ export class RacingApplication {
         if (player.room) {
           respawnTiming(player.timing);
           player.lapFrames = [];
+          player.room.markSnapshotDirty();
         }
         return;
       case "startRace":
@@ -292,10 +343,13 @@ export class RacingApplication {
         );
         if (changed) {
           message.isTrackRecord = message.lapTimeMs < (record ?? Infinity);
+          const entries = await topEntries();
+          this.leaderboard = entries;
+          this.leaderboardLoad = null;
           // Most personal bests are outside every board's top entries and change nothing here.
           const data = JSON.stringify({
             type: "leaderboard",
-            entries: await topEntries(),
+            entries,
           } satisfies ServerMessage);
           if (data !== this.leaderboardData) {
             this.leaderboardData = data;
@@ -329,7 +383,9 @@ export class RacingApplication {
   }
 
   private broadcastEncoded(data: string): void {
-    for (const player of this.players) sendEncoded(player.ws, data);
+    if (this.players.size === 0) return;
+    const encoded = encodeText(data);
+    for (const player of this.players) sendEncoded(player.ws, encoded);
   }
 
   private broadcastRooms(): void {

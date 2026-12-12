@@ -281,4 +281,31 @@ describe("Checkpoint Penalties", () => {
     drive(knockout, "cy", lap(1), GO + 40_000 + CHECKPOINT_PENALTY_MS + 10);
     expect(positions(knockout, GO + 42_010)).toEqual(["ben racing", "ava racing", "cy out"]);
   });
+
+  it("reuses the cached RaceState across unchanged ticks and rebuilds on progress changes", () => {
+    const ranked = callRace("race", ["ava", "ben"]);
+    const countdown = ranked.tick(0);
+    expect(ranked.tick(50)).toBe(countdown);
+    const v0 = ranked.version;
+
+    const started = ranked.tick(GO);
+    expect(started).not.toBe(countdown);
+    expect(ranked.version).toBe(v0 + 1);
+
+    // Unchanged driver states and ticks reuse the exact cached RaceState.
+    drive(ranked, "ava", 1, GO + 50);
+    const afterStart = ranked.tick(GO + 50);
+    const v1 = ranked.version;
+    for (let t = GO + 100; t <= GO + 1_000; t += 50) {
+      drive(ranked, "ava", 1, t);
+      expect(ranked.tick(t)).toBe(afterStart);
+    }
+    expect(ranked.version).toBe(v1);
+
+    // Crossing a checkpoint invalidates and rebuilds.
+    drive(ranked, "ava", 2, GO + 1_050);
+    const afterCp = ranked.tick(GO + 1_050);
+    expect(afterCp).not.toBe(afterStart);
+    expect(ranked.version).toBe(v1 + 1);
+  });
 });

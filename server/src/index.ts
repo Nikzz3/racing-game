@@ -22,6 +22,11 @@ async function main(): Promise<void> {
   const sockets = new WebSocketServer({
     server,
     maxPayload: MAX_WS_PAYLOAD_BYTES,
+    perMessageDeflate: {
+      threshold: 1024,
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+    },
   });
   // Sockets that answered the last ping; a silently dead one would keep its car in its Room.
   const alive = new WeakSet<WebSocket>();

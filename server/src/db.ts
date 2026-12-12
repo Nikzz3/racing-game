@@ -5,6 +5,7 @@ import { Pool } from "pg";
 export const pool = new Pool({
   connectionString:
     process.env.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/racing",
+  max: Number(process.env.PG_POOL_MAX) || 20,
   connectionTimeoutMillis: 5_000,
   // Postgres cancels a slow statement itself; the client gives up on one it never hears back about.
   statement_timeout: 10_000,

@@ -52,6 +52,7 @@ export function recordState(
   player.rot = rot;
   player.speed = speed;
   player.stateT = stateTime(player, state.t, now);
+  room.markSnapshotDirty();
 
   const timing = player.timing;
   settleSpawn(timing);

@@ -66,10 +66,18 @@ interface Entrant extends Omit<RaceEntrant, "pacer" | "laps"> {
   outT?: number;
   /** Set for a Pacer: the recording its progress follows. */
   lap?: PacerLap;
+  /** Cursor into `lap.checkpointMs` for the current lap; reset whenever the Pacer completes a lap. */
+  pacerCpIdx: number;
   /** A driver's session count of missed Checkpoints at GO; only misses after it are paid. */
   missedAtGo?: number;
   /** When a driver's completed laps count, once their Checkpoint Penalties are served. */
   servingT: number[];
+  /** Last post-GO timing inputs seen for this driver, used to early-return on unchanged 20 Hz states. */
+  seenPostGo: boolean;
+  lastLaps: number;
+  lastNext: number | undefined;
+  lastLapStartT: number | null | undefined;
+  lastMissed: number | undefined;
 }
 
 /**
@@ -94,11 +102,6 @@ function byPosition(a: Entrant, b: Entrant): number {
     (b.outT ?? 0) - (a.outT ?? 0) ||
     a.progressT - b.progressT
   );
-}
-
-/** Of cars that have all completed lap k, the one that did last; the one further back on the grid on a tie. */
-function lastToComplete(cars: Entrant[], k: number): Entrant {
-  return cars.reduce((last, car) => (car.lapT[k - 1] >= last.lapT[k - 1] ? car : last));
 }
 
 /**
@@ -126,6 +129,19 @@ export class Race {
   private readonly checkpoints: number;
   /** In grid order. */
   private readonly entrants: Entrant[];
+  /** O(1) lookup by entrant id. */
+  private readonly entrantsById = new Map<string, Entrant>();
+  /** Scratch buffer reused by `tick()` when re-sorting positions. */
+  private readonly sortedEntrants: Entrant[];
+  private readonly hasPacers: boolean;
+  private racingCount: number;
+  private racingDriversCount: number;
+  private pendingServingCount = 0;
+  private rulesNeeded = false;
+  /** Set whenever any published race state may have changed; cleared when `cachedState` is built. */
+  private dirty = true;
+  private stateVersion = 0;
+  private cachedState: RaceState | null = null;
 
   constructor(
     readonly format: RaceFormat,
@@ -138,19 +154,33 @@ export class Race {
     this.goT = now + COUNTDOWN_MS;
     this.t = now;
     this.checkpoints = track.checkpoints.length;
+    this.hasPacers = pacers.length > 0;
     const seated: Pick<Entrant, "id" | "name" | "lap">[] = [
       ...drivers.map(({ id, name }) => ({ id, name })),
       ...pacers.map(({ id, name, frames }) => ({ id, name, lap: pacerLap(frames, track) })),
     ];
-    this.entrants = seated.map((entrant, slot) => ({
-      ...entrant,
-      slot,
-      status: "racing",
-      lapT: [],
-      servingT: [],
-      progress: 0,
-      progressT: now,
-    }));
+    this.entrants = seated.map((entrant, slot) => {
+      const entry: Entrant = {
+        ...entrant,
+        slot,
+        status: "racing",
+        lapT: [],
+        servingT: [],
+        progress: 0,
+        progressT: now,
+        pacerCpIdx: 0,
+        seenPostGo: false,
+        lastLaps: -1,
+        lastNext: undefined,
+        lastLapStartT: undefined,
+        lastMissed: undefined,
+      };
+      this.entrantsById.set(entry.id, entry);
+      return entry;
+    });
+    this.sortedEntrants = [...this.entrants];
+    this.racingCount = this.entrants.length;
+    this.racingDriversCount = drivers.length;
     this.laps = format === "race" ? RACE_LAPS : this.entrants.length - 1;
     this.endT = this.goT + this.laps * MAX_LAP_MS;
   }
@@ -159,9 +189,14 @@ export class Race {
     return this.currentPhase;
   }
 
+  /** Monotonic counter incremented each time published race state is rebuilt. */
+  get version(): number {
+    return this.stateVersion;
+  }
+
   /** Whether `id` is a car still racing; everyone else in the Room is a Spectator, with no car. */
   isRacing(id: string): boolean {
-    return this.entrants.some((entrant) => entrant.id === id && entrant.status === "racing");
+    return this.entrantsById.get(id)?.status === "racing";
   }
 
   /**
@@ -178,21 +213,43 @@ export class Race {
     now: number,
   ): void {
     const driver = this.driver(id);
-    if (!driver) return;
+    if (!driver || driver.status !== "racing" || this.currentPhase === "results") return;
+    if (this.currentPhase === "countdown" && now < this.goT) return;
+    if (
+      this.currentPhase === "racing" &&
+      driver.seenPostGo &&
+      timing.laps === driver.lastLaps &&
+      timing.next === driver.lastNext &&
+      timing.lapStartT === driver.lastLapStartT &&
+      timing.missedCheckpoints === driver.lastMissed
+    ) {
+      return;
+    }
     // The Pacers' laps up to now come first, so a tie at the line is decided in order.
     this.advance(now);
     if (this.currentPhase !== "racing" || driver.status !== "racing") return;
+    driver.seenPostGo = true;
+    driver.lastLaps = timing.laps;
+    driver.lastNext = timing.next;
+    driver.lastLapStartT = timing.lapStartT;
+    driver.lastMissed = timing.missedCheckpoints;
     // Exact: the grid owes the line and timing ignores states before GO, so this
     // first state after it cannot have missed a gate.
-    driver.missedAtGo ??= timing.missedCheckpoints;
-    const servedT = this.t + (timing.missedCheckpoints - driver.missedAtGo) * CHECKPOINT_PENALTY_MS;
-    while (driver.lapT.length + driver.servingT.length < timing.laps) driver.servingT.push(servedT);
+    const missed = timing.missedCheckpoints ?? 0;
+    driver.missedAtGo ??= missed;
+    const servedT = this.t + (missed - driver.missedAtGo) * CHECKPOINT_PENALTY_MS;
+    while (driver.lapT.length + driver.servingT.length < timing.laps) {
+      driver.servingT.push(servedT);
+      this.pendingServingCount++;
+    }
     const n = this.checkpoints;
-    const inLap = timing.lapStartT === null ? 0 : timing.next === 0 ? n : timing.next;
+    const next = timing.next ?? 0;
+    const inLap = timing.lapStartT === null ? 0 : next === 0 ? n : next;
     const progress = timing.laps * n + inLap;
     if (progress !== driver.progress) {
       driver.progress = progress;
       driver.progressT = servedT;
+      this.dirty = true;
     }
     this.advance(now);
   }
@@ -204,6 +261,7 @@ export class Race {
     this.advance(now);
     if (driver.status !== "racing") return;
     this.out(driver, this.t);
+    this.rulesNeeded = true;
     this.advance(now);
   }
 
@@ -211,13 +269,16 @@ export class Race {
   tick(now: number): RaceState | null {
     this.advance(now);
     if (this.currentPhase === "results" && now >= this.deadlineT!) return null;
-    return {
-      format: this.format,
-      phase: this.currentPhase,
-      laps: this.laps,
-      goT: this.goT,
-      deadlineT: this.deadlineT,
-      entrants: [...this.entrants].sort(byPosition).map((entrant) => ({
+    if (!this.dirty && this.cachedState !== null) return this.cachedState;
+    this.dirty = false;
+    this.stateVersion++;
+    const sorted = this.sortedEntrants;
+    for (let i = 0; i < this.entrants.length; i++) sorted[i] = this.entrants[i];
+    sorted.sort(byPosition);
+    const entrants: RaceEntrant[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const entrant = sorted[i];
+      entrants.push({
         id: entrant.id,
         name: entrant.name,
         pacer: entrant.lap ? true : undefined,
@@ -225,8 +286,17 @@ export class Race {
         laps: entrant.lapT.length,
         status: entrant.status,
         finishMs: entrant.finishMs,
-      })),
+      });
+    }
+    this.cachedState = {
+      format: this.format,
+      phase: this.currentPhase,
+      laps: this.laps,
+      goT: this.goT,
+      deadlineT: this.deadlineT,
+      entrants,
     };
+    return this.cachedState;
   }
 
   /**
@@ -235,47 +305,83 @@ export class Race {
    */
   private advance(now: number): void {
     if (this.currentPhase === "results") return;
+    if (this.currentPhase === "countdown" && now < this.goT) {
+      if (now > this.t) this.t = now;
+      return;
+    }
+    if (
+      this.currentPhase === "racing" &&
+      !this.hasPacers &&
+      this.pendingServingCount === 0 &&
+      !this.rulesNeeded &&
+      this.racingDriversCount > 0 &&
+      now < this.endT &&
+      (this.deadlineT === undefined || now < this.deadlineT)
+    ) {
+      if (now > this.t) this.t = now;
+      return;
+    }
     for (let t = this.nextEventT(); t <= now; t = this.nextEventT()) this.step(t);
     this.step(Math.max(now, this.t));
-    while (!this.entrants.some((e) => !e.lap && e.status === "racing")) {
+    while (this.racingDriversCount === 0) {
       const t = this.nextEventT();
       if (!Number.isFinite(t)) break;
       this.step(t);
     }
-    if (this.currentPhase === "racing" && !this.racing().length) {
+    if (this.currentPhase === "racing" && this.racingCount === 0) {
       this.currentPhase = "results";
       this.deadlineT = now + RESULTS_MS;
+      this.dirty = true;
     }
   }
 
   /** When GO, a lap counting, the deadline or the time limit next changes the race; Infinity if nothing will. */
   private nextEventT(): number {
     if (this.currentPhase === "countdown") return this.goT;
-    const racing = this.racing();
-    if (this.currentPhase !== "racing" || !racing.length) return Infinity;
+    if (this.currentPhase !== "racing" || this.racingCount === 0) return Infinity;
     let next = this.deadlineT !== undefined && this.deadlineT > this.t ? this.deadlineT : Infinity;
-    if (this.endT > this.t) next = Math.min(next, this.endT);
-    for (const { lap, lapT } of racing) {
-      if (lap && lapT.length < this.laps)
-        next = Math.min(next, this.pacerLapT(lap, lapT.length + 1));
+    if (this.endT > this.t && this.endT < next) next = this.endT;
+    for (let i = 0; i < this.entrants.length; i++) {
+      const entrant = this.entrants[i];
+      if (entrant.status !== "racing") continue;
+      if (entrant.lap && entrant.lapT.length < this.laps) {
+        const lapEnd = this.pacerLapT(entrant.lap, entrant.lapT.length + 1);
+        if (lapEnd < next) next = lapEnd;
+      }
+      if (entrant.servingT.length > 0 && entrant.servingT[0] < next) {
+        next = entrant.servingT[0];
+      }
     }
-    for (const { servingT } of racing) if (servingT.length) next = Math.min(next, servingT[0]);
     return next;
   }
 
   private step(t: number): void {
     this.t = t;
-    if (this.currentPhase === "countdown" && t >= this.goT) this.currentPhase = "racing";
+    this.rulesNeeded = false;
+    if (this.currentPhase === "countdown" && t >= this.goT) {
+      this.currentPhase = "racing";
+      this.dirty = true;
+    }
     if (this.currentPhase !== "racing") return;
-    for (const entrant of this.racing()) {
+    for (let i = 0; i < this.entrants.length; i++) {
+      const entrant = this.entrants[i];
+      if (entrant.status !== "racing") continue;
       if (entrant.lap) this.drivePacer(entrant, entrant.lap, t);
       // A served lap counts at its own time, not at the driver's next state.
-      while (entrant.servingT.length && entrant.servingT[0] <= t)
+      while (entrant.servingT.length > 0 && entrant.servingT[0] <= t) {
         entrant.lapT.push(entrant.servingT.shift()!);
+        this.pendingServingCount--;
+        this.dirty = true;
+      }
     }
     if (this.format === "race") this.raceRules(t);
     else this.knockoutRules(t);
-    if (t >= this.endT) for (const entrant of this.racing()) this.out(entrant, this.endT);
+    if (t >= this.endT) {
+      for (let i = 0; i < this.entrants.length; i++) {
+        const entrant = this.entrants[i];
+        if (entrant.status === "racing") this.out(entrant, this.endT);
+      }
+    }
   }
 
   /** When a Pacer completes lap k, looping its recording from the line at GO. */
@@ -287,23 +393,41 @@ export class Race {
   private drivePacer(pacer: Entrant, lap: PacerLap, t: number): void {
     while (pacer.lapT.length < this.laps && this.pacerLapT(lap, pacer.lapT.length + 1) <= t) {
       pacer.lapT.push(this.pacerLapT(lap, pacer.lapT.length + 1));
+      pacer.pacerCpIdx = 0;
+      this.dirty = true;
     }
     const lapStartT = this.pacerLapT(lap, pacer.lapT.length);
-    const passed = lap.checkpointMs.filter((ms) => lapStartT + ms <= t);
-    pacer.progress = pacer.lapT.length * this.checkpoints + 1 + passed.length;
-    pacer.progressT = lapStartT + (passed.at(-1) ?? 0);
+    const cps = lap.checkpointMs;
+    let idx = pacer.pacerCpIdx;
+    while (idx < cps.length && lapStartT + cps[idx] <= t) idx++;
+    pacer.pacerCpIdx = idx;
+    const progress = pacer.lapT.length * this.checkpoints + 1 + idx;
+    const progressT = lapStartT + (idx > 0 ? cps[idx - 1] : 0);
+    if (progress !== pacer.progress || progressT !== pacer.progressT) {
+      pacer.progress = progress;
+      pacer.progressT = progressT;
+      this.dirty = true;
+    }
   }
 
   /** Race: completing the laps finishes; the first finish gives the rest GRACE_MS. */
   private raceRules(t: number): void {
-    for (const entrant of this.racing()) {
-      if (entrant.lapT.length < this.laps) continue;
+    for (let i = 0; i < this.entrants.length; i++) {
+      const entrant = this.entrants[i];
+      if (entrant.status !== "racing" || entrant.lapT.length < this.laps) continue;
       const finishT = entrant.lapT[this.laps - 1];
       this.finish(entrant, finishT);
-      this.deadlineT = Math.min(this.deadlineT ?? Infinity, finishT + GRACE_MS);
+      const nextDeadline = Math.min(this.deadlineT ?? Infinity, finishT + GRACE_MS);
+      if (nextDeadline !== this.deadlineT) {
+        this.deadlineT = nextDeadline;
+        this.dirty = true;
+      }
     }
     if (this.deadlineT === undefined || t < this.deadlineT) return;
-    for (const entrant of this.racing()) this.out(entrant, this.deadlineT);
+    for (let i = 0; i < this.entrants.length; i++) {
+      const entrant = this.entrants[i];
+      if (entrant.status === "racing") this.out(entrant, this.deadlineT);
+    }
   }
 
   /**
@@ -313,21 +437,54 @@ export class Race {
    */
   private knockoutRules(t: number): void {
     for (;;) {
-      const racing = this.racing();
-      if (racing.length === 1) this.finish(racing[0], t);
-      if (racing.length <= 1) break;
+      if (this.racingCount === 1) {
+        for (let i = 0; i < this.entrants.length; i++) {
+          if (this.entrants[i].status === "racing") {
+            this.finish(this.entrants[i], t);
+            break;
+          }
+        }
+      }
+      if (this.racingCount <= 1) break;
       const k = this.knockoutLap;
-      const behind = racing.filter((car) => car.lapT.length < k);
+      let behindCount = 0;
+      let firstBehind: Entrant | undefined;
+      for (let i = 0; i < this.entrants.length; i++) {
+        const car = this.entrants[i];
+        if (car.status === "racing" && car.lapT.length < k) {
+          behindCount++;
+          if (!firstBehind) firstBehind = car;
+        }
+      }
       const deadline = this.knockoutDeadline(k);
       // None behind: the car that was has left, or the leaders lapped on
       // while the lap before waited out its grace; the last to complete it goes.
-      if (behind.length <= 1) this.out(behind[0] ?? lastToComplete(racing, k), t);
-      else if (deadline !== undefined && t >= deadline) {
-        for (const car of behind) this.out(car, deadline);
+      if (behindCount <= 1) {
+        this.out(firstBehind ?? this.lastRacingToComplete(k), t);
+      } else if (deadline !== undefined && t >= deadline) {
+        for (let i = 0; i < this.entrants.length; i++) {
+          const car = this.entrants[i];
+          if (car.status === "racing" && car.lapT.length < k) this.out(car, deadline);
+        }
       } else break;
       this.knockoutLap++;
     }
-    this.deadlineT = this.knockoutDeadline(this.knockoutLap);
+    const nextDeadline = this.knockoutDeadline(this.knockoutLap);
+    if (nextDeadline !== this.deadlineT) {
+      this.deadlineT = nextDeadline;
+      this.dirty = true;
+    }
+  }
+
+  /** Of racing cars that have all completed lap k, the one that did last; further back on grid on a tie. */
+  private lastRacingToComplete(k: number): Entrant {
+    let last: Entrant | undefined;
+    for (let i = 0; i < this.entrants.length; i++) {
+      const car = this.entrants[i];
+      if (car.status !== "racing") continue;
+      if (!last || car.lapT[k - 1] >= last.lapT[k - 1]) last = car;
+    }
+    return last!;
   }
 
   /**
@@ -336,27 +493,34 @@ export class Race {
    * clock, or the grace could run out on every car left racing.
    */
   private knockoutDeadline(k: number): number | undefined {
-    const first = Math.min(
-      ...this.racing().map((car) => (car.lapT.length >= k ? car.lapT[k - 1] : Infinity)),
-    );
+    let first = Infinity;
+    for (let i = 0; i < this.entrants.length; i++) {
+      const car = this.entrants[i];
+      if (car.status === "racing" && car.lapT.length >= k && car.lapT[k - 1] < first) {
+        first = car.lapT[k - 1];
+      }
+    }
     return Number.isFinite(first) ? first + GRACE_MS : undefined;
   }
 
   private finish(entrant: Entrant, t: number): void {
     entrant.status = "finished";
     entrant.finishMs = t - this.goT;
+    this.racingCount--;
+    if (!entrant.lap) this.racingDriversCount--;
+    this.dirty = true;
   }
 
   private out(entrant: Entrant, t: number): void {
     entrant.status = "out";
     entrant.outT = t;
-  }
-
-  private racing(): Entrant[] {
-    return this.entrants.filter((entrant) => entrant.status === "racing");
+    this.racingCount--;
+    if (!entrant.lap) this.racingDriversCount--;
+    this.dirty = true;
   }
 
   private driver(id: string): Entrant | undefined {
-    return this.entrants.find((entrant) => entrant.id === id && !entrant.lap);
+    const entrant = this.entrantsById.get(id);
+    return entrant && !entrant.lap ? entrant : undefined;
   }
 }

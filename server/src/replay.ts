@@ -12,10 +12,8 @@ import type { PacerReplay } from "./race";
 /** 20 Hz × 5 minutes; longer laps drop their replay. */
 export const MAX_REPLAY_FRAMES = 6000;
 
-const round = (n: number, digits: number): number => {
-  const f = 10 ** digits;
-  return Math.round(n * f) / f;
-};
+const ROUND_2 = 100;
+const ROUND_3 = 1000;
 
 export function makeFrame(
   t: number,
@@ -24,7 +22,13 @@ export function makeFrame(
   rot: number,
   speed: number,
 ): ReplayFrame {
-  return [Math.round(t), round(x, 2), round(z, 2), round(rot, 3), round(speed, 2)];
+  return [
+    Math.round(t),
+    Math.round(x * ROUND_2) / ROUND_2,
+    Math.round(z * ROUND_2) / ROUND_2,
+    Math.round(rot * ROUND_3) / ROUND_3,
+    Math.round(speed * ROUND_2) / ROUND_2,
+  ];
 }
 
 /**
