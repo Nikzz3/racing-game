@@ -161,7 +161,7 @@ describe("sky and lighting", () => {
     expect(direction.y).toBeLessThan(0.25);
     const fog = bundle.scene.fog as THREE.Fog;
     expect([fog.color.getHex(), fog.near, fog.far]).toEqual([0xe4ad80, 190, 820]);
-    expect(bundle.camera.far).toBe(1750);
+    expect(bundle.camera.far).toBe(2200);
     expect([bundle.sun.color.getHex(), bundle.sun.intensity]).toEqual([0xffb45f, 3.8]);
     disposeWorld(bundle);
   });

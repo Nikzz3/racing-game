@@ -82,7 +82,7 @@ export function createScene(
     64,
     container.clientWidth / Math.max(1, container.clientHeight),
     0.5,
-    fog.far < 300 ? fog.far + 40 : 1750,
+    fog.far < 300 ? fog.far + 40 : 2200,
   );
   const renderer = raceRenderer(quality);
   renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio));
