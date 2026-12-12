@@ -223,19 +223,20 @@ export class GarageStage {
     if (!width || !height) return;
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
-    // Preserve a 48-degree horizontal view so long cars fit on tall phones.
+    // Frame the car above the Room controls beside the difficulty picker on wide screens.
+    const besideSetup = this.screen === "settings" && width > 900;
     this.camera.fov = Math.max(
-      36,
+      besideSetup ? 40 : 36,
       THREE.MathUtils.radToDeg(
-        2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(24)) / this.camera.aspect),
+        2 *
+          Math.atan(Math.tan(THREE.MathUtils.degToRad(besideSetup ? 33 : 24)) / this.camera.aspect),
       ),
     );
-    const behindSetup = this.screen === "settings" && width >= 1100;
     this.camera.setViewOffset(
       width,
       height,
-      behindSetup ? -width * 0.26 : 0,
-      height * (width < 700 ? 0 : 0.075),
+      besideSetup ? -width * 0.26 : 0,
+      height * (besideSetup ? 0.135 : width < 700 ? 0 : 0.075),
       width,
       height,
     );

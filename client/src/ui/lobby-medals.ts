@@ -37,13 +37,10 @@ export function medalTargets(times: MedalTimes, bestMs?: number | null): string 
       state === "next"
         ? '<span class="medal-target-tag">Next</span>'
         : state === "earned"
-          ? '<span class="lobby-sr">earned</span>'
+          ? '<span class="medal-target-tag">earned</span>'
           : "";
     // The copy names each Medal, so its badge stays out of the accessibility tree.
-    const badge = medalBadge(medal, "medal-target-badge", {
-      decorative: true,
-      empty: state === "next" || state === "unearned",
-    });
+    const badge = medalBadge(medal, "medal-target-badge", { decorative: true });
     return `<li class="medal-target" data-medal="${medal}" data-state="${state}">${badge}<span class="medal-target-name">${MEDAL_LABELS[medal]}</span><span class="medal-target-time">${formatMs(times[medal])}</span>${note}</li>`;
   }).join("");
 }
