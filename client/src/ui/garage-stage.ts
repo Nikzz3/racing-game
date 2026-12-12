@@ -44,7 +44,7 @@ export class GarageStage {
     // where the race turns it off; software rendering still skips it and shadows.
     const quality = renderQuality();
     const garage = getModel("environment:garage");
-    const hasEnv = garage !== undefined;
+    const hasEnv = garage !== null;
     this.renderer = new THREE.WebGLRenderer({
       alpha: !hasEnv,
       antialias: quality.tier !== "low",
