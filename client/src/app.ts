@@ -111,16 +111,21 @@ export class RacingApp {
           return;
         }
         // Paint the garage before the film, so skipping never reveals a blank canvas.
-        requestAnimationFrame(() =>
-          loading.play(this.lobby.selectedVariant, () => {
-            this.enterRoom({
-              type: "createRoom",
-              roomName: `${this.lobby.playerName}'s race`,
-              track: DEFAULT_TRACK_SLUG,
-              difficulty: DEFAULT_DIFFICULTY,
-            });
-          }),
-        );
+        requestAnimationFrame(() => {
+          // Standings can unlock another car in the Garage while the camera is flying.
+          const gridCar = this.lobby.selectedVariant;
+          loading.play(gridCar, () => {
+            this.enterRoom(
+              {
+                type: "createRoom",
+                roomName: `${this.lobby.playerName}'s race`,
+                track: DEFAULT_TRACK_SLUG,
+                difficulty: DEFAULT_DIFFICULTY,
+              },
+              gridCar,
+            );
+          });
+        });
       } catch (error) {
         console.error("Garage could not start", error);
         loading.fail("The garage could not open. Try again or continue without 3D.");
@@ -155,11 +160,12 @@ export class RacingApp {
   /** Sends one createRoom, joinRoom or joinDaily at a time, answered by joined or error. */
   private enterRoom(
     message: Extract<ClientMessage, { type: "createRoom" | "joinRoom" | "joinDaily" }>,
+    variant?: Variant,
   ): void {
     if (!this.connected || this.joining) return;
     this.setJoining(true);
     this.lobbyReplay = null;
-    this.hello();
+    this.hello(variant);
     this.net.send(message);
   }
   private setJoining(joining: boolean): void {
@@ -170,9 +176,9 @@ export class RacingApp {
     this.lobby.setStartable(this.connected && !this.joining);
     this.loading?.setConnection(this.connected, this.joining);
   }
-  private hello(): void {
-    this.variant = this.lobby.selectedVariant;
-    this.net.send({ type: "hello", name: this.lobby.playerName, variant: this.variant });
+  private hello(variant = this.lobby.selectedVariant): void {
+    this.variant = variant;
+    this.net.send({ type: "hello", name: this.lobby.playerName, variant });
   }
   /** Medals, unlocks and the Rival all derive from the driver name's Standings. */
   private requestStandings(): void {
