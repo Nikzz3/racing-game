@@ -128,6 +128,7 @@ export class Game {
   private readonly framePacer = new FramePacer();
   private adaptiveRatio = Number.POSITIVE_INFINITY;
   private resizePending = false;
+  private loopStarted = false;
   private pacer: PacerOverlay | null = null;
   private sound: RaceSound | null;
   private readonly gamepads = new GamepadPoller();
@@ -318,9 +319,12 @@ export class Game {
       disposeTemplateLabels(template);
     }
     if (this.disposed) return;
+    this.loopStarted = true;
     this.container.removeAttribute("aria-busy");
     this.restartFrameClock();
-    this.animation = requestAnimationFrame(this.frame);
+    if (!document.hidden && this.animation === 0) {
+      this.animation = requestAnimationFrame(this.frame);
+    }
   }
   /**
    * Poll the driver's parallel link, not compileAsync(), whose poller outlives a race
@@ -383,7 +387,7 @@ export class Game {
     this.car.resetAccumulator();
     this.restartFrameClock();
     this.startSendTimer();
-    if (!this.disposed && this.animation === 0 && !this.container.hasAttribute("aria-busy")) {
+    if (this.loopStarted && !this.disposed && this.animation === 0) {
       this.animation = requestAnimationFrame(this.frame);
     }
   };
