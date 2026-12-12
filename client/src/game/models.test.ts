@@ -145,3 +145,23 @@ it("vertex-color batches untextured car body meshes and merges multi-part wheels
   expect(bodyMeshes).toHaveLength(1);
   expect((bodyMeshes[0].material as THREE.MeshStandardMaterial).vertexColors).toBe(true);
 });
+
+it("preserves non-white material tint on a single untextured vertex-colored nature mesh", () => {
+  const root = new THREE.Group();
+  const rock = new THREE.Group();
+  rock.name = "nature:tinted-rock";
+  const geometry = new THREE.BoxGeometry();
+  const count = geometry.getAttribute("position").count;
+  geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3).fill(1), 3));
+  const mesh = new THREE.Mesh(
+    geometry,
+    new THREE.MeshStandardMaterial({ color: 0x336699, vertexColors: true }),
+  );
+  rock.add(mesh);
+  root.add(rock);
+  registerLibrary(root);
+  const registered = getModel("nature:tinted-rock")!;
+  const mat = meshesOf(registered)[0].material as THREE.MeshLambertMaterial;
+  expect(mat.vertexColors).toBe(true);
+  expect(mat.color.getHex()).toBe(0x336699);
+});

@@ -129,9 +129,10 @@ function ensureIndexed(geometry: THREE.BufferGeometry): void {
 function sharedNatureMaterial(
   source: THREE.MeshStandardMaterial,
   vertexColors: boolean,
+  preserveTint = false,
 ): THREE.Material {
   if (isUntextured(source)) {
-    const colorHex = vertexColors ? 0xffffff : source.color.getHex();
+    const colorHex = vertexColors && !preserveTint ? 0xffffff : source.color.getHex();
     const key = [
       "lambert",
       colorHex,
@@ -187,7 +188,11 @@ function batchNatureSurfaces(model: THREE.Group): void {
     if (parts.length === 1) {
       if (isUntextured(parts[0].material)) {
         const single: THREE.Mesh = parts[0];
-        single.material = sharedNatureMaterial(parts[0].material, parts[0].material.vertexColors);
+        single.material = sharedNatureMaterial(
+          parts[0].material,
+          parts[0].material.vertexColors,
+          true,
+        );
       }
       continue;
     }
