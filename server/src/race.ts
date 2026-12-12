@@ -506,6 +506,10 @@ export class Race {
   private finish(entrant: Entrant, t: number): void {
     entrant.status = "finished";
     entrant.finishMs = t - this.goT;
+    if (entrant.servingT.length > 0) {
+      this.pendingServingCount -= entrant.servingT.length;
+      entrant.servingT.length = 0;
+    }
     this.racingCount--;
     if (!entrant.lap) this.racingDriversCount--;
     this.dirty = true;
@@ -514,6 +518,10 @@ export class Race {
   private out(entrant: Entrant, t: number): void {
     entrant.status = "out";
     entrant.outT = t;
+    if (entrant.servingT.length > 0) {
+      this.pendingServingCount -= entrant.servingT.length;
+      entrant.servingT.length = 0;
+    }
     this.racingCount--;
     if (!entrant.lap) this.racingDriversCount--;
     this.dirty = true;

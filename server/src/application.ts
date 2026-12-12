@@ -54,6 +54,9 @@ function messageBudget(): () => boolean {
   };
 }
 
+/** Short TTL keeps connect storms coalesced while picking up out-of-band DB writes promptly. */
+const LEADERBOARD_CACHE_TTL_MS = 500;
+
 export class RacingApplication {
   readonly rooms = new RoomManager();
   private readonly players = new Set<Player>();
@@ -70,8 +73,10 @@ export class RacingApplication {
    * the broadcasts around it; tick() rolls it over at UTC midnight.
    */
   private daily: DailyBoard = { challenge: dailyChallenge(Date.now()), entries: [] };
-  /** Cached all-time top entries, loaded at startup and refreshed only when a PB persists. */
+  /** Cached all-time top entries with a short TTL and single-flight coalescing. */
   private leaderboard: LeaderboardEntry[] | null = null;
+  private leaderboardAt = 0;
+  private leaderboardSeq = 0;
   private leaderboardLoad: Promise<LeaderboardEntry[]> | null = null;
   /** The room list and leaderboard as last broadcast, so an unchanged one is not sent again. */
   private roomsData = "";
@@ -79,28 +84,38 @@ export class RacingApplication {
 
   async load(): Promise<void> {
     await this.rooms.load();
+    const seq = ++this.leaderboardSeq;
     const [daily, leaderboard] = await Promise.all([
       dailyBoard(this.daily.challenge),
       topEntries(),
     ]);
     this.daily = daily;
-    this.leaderboard = leaderboard;
-    this.leaderboardLoad = null;
+    if (seq === this.leaderboardSeq) {
+      this.leaderboard = leaderboard;
+      this.leaderboardAt = Date.now();
+      this.leaderboardLoad = null;
+    }
   }
 
   /** Clear the cached leaderboard so the next connect refreshes from Postgres. */
   invalidateLeaderboard(): void {
+    this.leaderboardSeq++;
     this.leaderboard = null;
+    this.leaderboardAt = 0;
     this.leaderboardLoad = null;
   }
 
   private loadLeaderboard(): Promise<LeaderboardEntry[]> {
     if (this.leaderboardLoad) return this.leaderboardLoad;
+    const seq = this.leaderboardSeq;
     const load = topEntries().then(
       (entries) => {
         if (this.leaderboardLoad === load) {
-          this.leaderboard = entries;
           this.leaderboardLoad = null;
+          if (seq === this.leaderboardSeq) {
+            this.leaderboard = entries;
+            this.leaderboardAt = Date.now();
+          }
         }
         return entries;
       },
@@ -142,7 +157,7 @@ export class RacingApplication {
       if (room) this.broadcastRooms();
     });
 
-    if (this.leaderboard !== null) {
+    if (this.leaderboard !== null && Date.now() - this.leaderboardAt < LEADERBOARD_CACHE_TTL_MS) {
       if (socket.readyState === WebSocket.OPEN) {
         send(socket, {
           type: "welcome",
@@ -343,17 +358,24 @@ export class RacingApplication {
         );
         if (changed) {
           message.isTrackRecord = message.lapTimeMs < (record ?? Infinity);
+          // Invalidate before reading so a failed refresh retries on next connect, and
+          // tag with a sequence number so an older concurrent read cannot overwrite a newer one.
+          this.invalidateLeaderboard();
+          const seq = this.leaderboardSeq;
           const entries = await topEntries();
-          this.leaderboard = entries;
-          this.leaderboardLoad = null;
-          // Most personal bests are outside every board's top entries and change nothing here.
-          const data = JSON.stringify({
-            type: "leaderboard",
-            entries,
-          } satisfies ServerMessage);
-          if (data !== this.leaderboardData) {
-            this.leaderboardData = data;
-            this.broadcastEncoded(data);
+          if (seq === this.leaderboardSeq) {
+            this.leaderboard = entries;
+            this.leaderboardAt = Date.now();
+            this.leaderboardLoad = null;
+            // Most personal bests are outside every board's top entries and change nothing here.
+            const data = JSON.stringify({
+              type: "leaderboard",
+              entries,
+            } satisfies ServerMessage);
+            if (data !== this.leaderboardData) {
+              this.leaderboardData = data;
+              this.broadcastEncoded(data);
+            }
           }
         }
       } finally {
