@@ -4,7 +4,7 @@ import { nearestCenterline, SCENE_PRESETS, SUNSET_RIDGE, type ScenePreset } from
 import { createScene, disposeRenderer, disposeWorld, updateSun, type SceneBundle } from "./scene";
 import { buildTrack } from "./trackMesh";
 import { registerLibrary } from "./models";
-import { downgradeQuality, type RenderQuality } from "./quality";
+import { capPixelRatio, downgradeQuality, type RenderQuality } from "./quality";
 import { dressStart } from "./starting-grid";
 import { clearance } from "./valley";
 
@@ -21,7 +21,7 @@ vi.mock("three", async (importOriginal) => {
       extensions = { has: (name: string) => name === "WEBGL_multi_draw" && gl.multiDraw };
       info = { reset() {} };
       renderLists = { dispose() {} };
-      setPixelRatio() {}
+      setPixelRatio = vi.fn();
       setSize() {}
       forceContextLoss = vi.fn();
       dispose = vi.fn();
@@ -67,10 +67,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function world(preset?: ScenePreset, quality?: RenderQuality) {
+function world(
+  preset?: ScenePreset,
+  quality?: RenderQuality,
+  viewport: { width?: number; height?: number; dpr?: number } = {},
+) {
   if (quality) qualityOverride.current = quality;
-  vi.stubGlobal("devicePixelRatio", 1);
-  const container = { clientWidth: 1280, clientHeight: 720, append: vi.fn() };
+  vi.stubGlobal("devicePixelRatio", viewport.dpr ?? 1);
+  const container = {
+    clientWidth: viewport.width ?? 1280,
+    clientHeight: viewport.height ?? 720,
+    append: vi.fn(),
+  };
   return createScene(container as unknown as HTMLElement, SUNSET_RIDGE.samples, preset);
 }
 
@@ -208,6 +216,14 @@ describe("sky and lighting", () => {
     disposeWorld(low);
   });
 
+  it("caps initial pixel ratio with capPixelRatio on HiDPI viewports", () => {
+    const bundle = world("sunset", HIGH_QUALITY, { width: 1920, height: 1080, dpr: 2 });
+    const expected = capPixelRatio(2, HIGH_QUALITY, 1920, 1080);
+    expect(expected).toBeLessThan(HIGH_QUALITY.maxPixelRatio);
+    expect(bundle.renderer.setPixelRatio).toHaveBeenLastCalledWith(expected);
+    disposeWorld(bundle);
+  });
+
   it("caches reflection env maps across races while still releasing per-scene GPU resources", () => {
     const bundle = world();
     const env = bundle.scene.environment!;
@@ -237,7 +253,7 @@ describe("sky and lighting", () => {
 });
 
 describe("valley and treeline chunking", () => {
-  it("chunks terrain into 16 cells, forest into non-shadow-casting cells, and scales by tier", () => {
+  it("chunks terrain into 3x3 cells, forest into <=4x4 non-shadow-casting cells, and scales by tier", () => {
     const high = world("sunset", HIGH_QUALITY);
     const medium = world("sunset", MEDIUM_QUALITY);
     const low = world("sunset", LOW_QUALITY);
@@ -245,7 +261,12 @@ describe("valley and treeline chunking", () => {
     const highValley = high.scene.getObjectByName("valley") as THREE.Group;
     const mediumValley = medium.scene.getObjectByName("valley") as THREE.Group;
     const lowValley = low.scene.getObjectByName("valley") as THREE.Group;
-    expect(highValley.children).toHaveLength(16);
+    expect(highValley.children).toHaveLength(9);
+    expect(
+      highValley.children.every(
+        (child) => child instanceof THREE.Mesh && child.geometry.boundingSphere !== null,
+      ),
+    ).toBe(true);
     expect(triangleCount(highValley)).toBeGreaterThan(triangleCount(mediumValley));
     expect(triangleCount(mediumValley)).toBeGreaterThan(triangleCount(lowValley));
 
@@ -253,8 +274,14 @@ describe("valley and treeline chunking", () => {
     const mediumForest = medium.scene.getObjectByName("forest") as THREE.Group;
     const lowForest = low.scene.getObjectByName("forest") as THREE.Group;
     expect(highForest.children.length).toBeGreaterThan(4);
+    expect(highForest.children.length).toBeLessThanOrEqual(16);
     expect(
-      highForest.children.every((child) => child instanceof THREE.Mesh && !child.castShadow),
+      highForest.children.every(
+        (child) =>
+          child instanceof THREE.Mesh &&
+          !child.castShadow &&
+          child.geometry.boundingSphere !== null,
+      ),
     ).toBe(true);
     expect(triangleCount(highForest)).toBeGreaterThan(triangleCount(mediumForest));
     expect(triangleCount(mediumForest)).toBeGreaterThan(triangleCount(lowForest));
@@ -335,8 +362,9 @@ describe("race renderer", () => {
 });
 
 describe("scattered nature", () => {
-  it("draws each surface as one batch of every placement where the context can multi-draw and disables shadows on rocks and ground cover", () => {
+  it("packs compatible multi-species scatter bands into shared BatchedMeshes under multi-draw and preserves placements, shadows, and source geometries on dispose", () => {
     const root = new THREE.Group();
+    const sourceGeometries: THREE.BufferGeometry[] = [];
     for (const name of [
       "tree_detailed",
       "tree_default",
@@ -352,10 +380,14 @@ describe("scattered nature", () => {
     ]) {
       const model = new THREE.Group();
       model.name = `nature:${name}`;
-      model.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+      const geo = new THREE.BoxGeometry();
+      sourceGeometries.push(geo);
+      model.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial()));
       root.add(model);
     }
     registerLibrary(root);
+    const sourceDisposers = sourceGeometries.map((geo) => vi.spyOn(geo, "dispose"));
+
     const scenery = (multiDraw: boolean) => {
       gl.multiDraw = multiDraw;
       const bundle = world("sunset", HIGH_QUALITY);
@@ -364,36 +396,102 @@ describe("scattered nature", () => {
         if (part instanceof THREE.InstancedMesh || part instanceof THREE.BatchedMesh)
           meshes.push(part);
       });
-      for (const name of ["rock_largeA", "rock_largeC", "rock_largeE", "grass_large"]) {
-        const group = bundle.scene.getObjectByName(`nature:${name}`);
-        group?.traverse((part) => {
-          if (part instanceof THREE.Mesh) {
-            expect(part.castShadow).toBe(false);
-            expect(part.receiveShadow).toBe(false);
-          }
-        });
-      }
-      const treeGroup = bundle.scene.getObjectByName("nature:tree_detailed");
-      treeGroup?.traverse((part) => {
-        if (part instanceof THREE.Mesh) {
-          expect(part.castShadow).toBe(true);
-          expect(part.receiveShadow).toBe(true);
-        }
-      });
+      const shadowBatches = meshes.filter((mesh) => mesh.castShadow);
+      const nonShadowBatches = meshes.filter((mesh) => !mesh.castShadow);
+      expect(shadowBatches.length).toBeGreaterThan(0);
+      expect(nonShadowBatches.length).toBeGreaterThan(0);
+      expect(shadowBatches.every((mesh) => mesh.receiveShadow)).toBe(true);
+      expect(nonShadowBatches.every((mesh) => !mesh.receiveShadow)).toBe(true);
+      const batchDisposers = meshes.map((mesh) => vi.spyOn(mesh, "dispose"));
       disposeWorld(bundle);
       gl.multiDraw = false;
+      for (const spy of batchDisposers) expect(spy).toHaveBeenCalledOnce();
       const placements = meshes.reduce(
         (sum, mesh) => sum + (mesh instanceof THREE.BatchedMesh ? mesh.instanceCount : mesh.count),
         0,
       );
-      return { meshes, placements };
+      return { meshes, shadowBatches, nonShadowBatches, placements };
     };
     const cells = scenery(false);
     const batches = scenery(true);
-    expect(batches.meshes).toHaveLength(11);
+    // All 5 tree species share 1 shadow-casting batch; all 6 rock/grass/flower species share 1 non-shadow batch.
+    expect(batches.meshes).toHaveLength(2);
+    expect(batches.shadowBatches).toHaveLength(1);
+    expect(batches.nonShadowBatches).toHaveLength(1);
     expect(batches.meshes.every((mesh) => mesh instanceof THREE.BatchedMesh)).toBe(true);
+    expect(
+      batches.meshes.every((mesh) => mesh instanceof THREE.BatchedMesh && !mesh.sortObjects),
+    ).toBe(true);
     expect(batches.placements).toBe(cells.placements);
     expect(cells.meshes.length).toBeGreaterThan(100);
+    for (const spy of sourceDisposers) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("merges differently colored plain Lambert species via per-instance tint and falls back cleanly for multi-material arrays", () => {
+    const root = new THREE.Group();
+    const rockColors: Record<string, number> = {
+      rock_largeA: 0xadafa4,
+      rock_largeC: 0xadafa4,
+      rock_largeE: 0xadafa4,
+      grass_large: 0xa2b581,
+      flower_redA: 0xef6142,
+      flower_yellowA: 0xffe59b,
+    };
+    for (const [name, hex] of Object.entries(rockColors)) {
+      const model = new THREE.Group();
+      model.name = `nature:${name}`;
+      model.add(
+        new THREE.Mesh(
+          new THREE.BoxGeometry(),
+          new THREE.MeshStandardMaterial({
+            color: hex,
+            side: name === "grass_large" ? THREE.DoubleSide : THREE.FrontSide,
+          }),
+        ),
+      );
+      root.add(model);
+    }
+    // Multi-material tree triggers graceful instancedFromModel fallback instead of throwing.
+    const multiMatTree = new THREE.Group();
+    multiMatTree.name = "nature:tree_detailed";
+    multiMatTree.add(
+      new THREE.Mesh(new THREE.BoxGeometry(), [
+        new THREE.MeshStandardMaterial({ color: 0x866148 }),
+        new THREE.MeshStandardMaterial({ color: 0x6f9576 }),
+      ]),
+    );
+    root.add(multiMatTree);
+    for (const name of ["tree_default", "tree_oak", "tree_pineDefaultA", "tree_pineDefaultB"]) {
+      const model = new THREE.Group();
+      model.name = `nature:${name}`;
+      model.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+      root.add(model);
+    }
+    registerLibrary(root);
+
+    gl.multiDraw = true;
+    const bundle = world("sunset", HIGH_QUALITY);
+    const batched: THREE.BatchedMesh[] = [];
+    const instanced: THREE.InstancedMesh[] = [];
+    bundle.scene.traverse((part) => {
+      if (part instanceof THREE.BatchedMesh) batched.push(part);
+      else if (part instanceof THREE.InstancedMesh) instanced.push(part);
+    });
+    // 1 tree batch (4 single-mat trees) + 1 FrontSide non-shadow batch (rocks + flowers) + 1 DoubleSide non-shadow batch (grass)
+    expect(batched).toHaveLength(3);
+    expect(instanced.length).toBeGreaterThan(0);
+    // Verify per-instance color preserves material.color * spec.tint on merged plain Lambert batches.
+    const nonShadowFront = batched.find(
+      (b) => !b.castShadow && b.material.side === THREE.FrontSide,
+    )!;
+    const sample = new THREE.Color();
+    nonShadowFront.getColorAt(0, sample);
+    const expectedRock = new THREE.Color(0xadafa4).multiply(new THREE.Color(0x545557));
+    expect(sample.r).toBeCloseTo(expectedRock.r, 5);
+    expect(sample.g).toBeCloseTo(expectedRock.g, 5);
+    expect(sample.b).toBeCloseTo(expectedRock.b, 5);
+    disposeWorld(bundle);
+    gl.multiDraw = false;
   });
 });
 
@@ -449,6 +547,77 @@ describe("track and starting grid optimizations", () => {
     expect(low.byName.get("Fine asphalt")).toBeInstanceOf(THREE.MeshLambertMaterial);
     expect(low.byName.get("Signal vermilion")).toBeInstanceOf(THREE.MeshLambertMaterial);
     expect(low.byName.get("gravel_concrete")).toBeInstanceOf(THREE.MeshLambertMaterial);
+  });
+
+  it("disables castShadow on flat road surfaces while keeping receiveShadow and vertical structure shadows", () => {
+    const root = new THREE.Group();
+    const trackModel = new THREE.Group();
+    trackModel.name = `track:${SUNSET_RIDGE.id}`;
+
+    const asphalt = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ name: "Fine asphalt" }),
+    );
+    asphalt.name = "track_sunset-ridge_Fine_asphalt";
+
+    const gravel = new THREE.Mesh(
+      new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ name: "gravel_concrete" }),
+    );
+    gravel.name = "track_sunset-ridge_Gravel_shoulder";
+
+    const curb = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 0.025, 1),
+      new THREE.MeshStandardMaterial({ name: "Signal vermilion" }),
+    );
+    curb.name = "track_sunset-ridge_Signal_vermilion";
+
+    const marking = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 0.02, 1),
+      new THREE.MeshStandardMaterial({ name: "Rubber / charcoal" }),
+    );
+    marking.name = "track_sunset-ridge_Rubber";
+
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 2.5, 10),
+      new THREE.MeshStandardMaterial({ name: "Concrete wall" }),
+    );
+    wall.name = "track_sunset-ridge_Pit_wall";
+
+    trackModel.add(asphalt, gravel, curb, marking, wall);
+
+    const barrier = new THREE.Group();
+    barrier.name = "prop:barrier";
+    barrier.add(
+      new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.9, 1), new THREE.MeshStandardMaterial()),
+    );
+
+    const stand = new THREE.Group();
+    stand.name = "prop:grandstand";
+    stand.add(new THREE.Mesh(new THREE.BoxGeometry(4, 6, 4), new THREE.MeshStandardMaterial()));
+
+    root.add(trackModel, barrier, stand);
+    registerLibrary(root);
+
+    const { scene } = buildTrackForTier("high");
+    for (const flatName of [
+      "track_sunset-ridge_Fine_asphalt",
+      "track_sunset-ridge_Gravel_shoulder",
+      "track_sunset-ridge_Signal_vermilion",
+      "track_sunset-ridge_Rubber",
+    ]) {
+      const mesh = scene.getObjectByName(flatName) as THREE.Mesh;
+      expect(mesh.castShadow, `${flatName} should not cast shadows`).toBe(false);
+      expect(mesh.receiveShadow, `${flatName} should receive shadows`).toBe(true);
+    }
+    const builtWall = scene.getObjectByName("track_sunset-ridge_Pit_wall") as THREE.Mesh;
+    expect(builtWall.castShadow).toBe(true);
+    expect(builtWall.receiveShadow).toBe(true);
+
+    const stands = scene.getObjectByName("grandstands")!;
+    stands.traverse((part) => {
+      if (part instanceof THREE.Mesh) expect(part.castShadow).toBe(true);
+    });
   });
 
   it("splits corner chevrons from the start bridge, uses Lambert materials and shrinks the signboard canvas", () => {

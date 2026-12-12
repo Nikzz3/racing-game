@@ -13,7 +13,26 @@ import { freezeStatic } from "./scene";
 import { dressStart } from "./starting-grid";
 
 const BARRIER_DIST = ROAD_HALF_WIDTH + BARRIER_OFFSET;
+const FLAT_ROAD_NAMES = /Fine_asphalt|Gravel|Signal_vermilion|Warm_ivory/;
+const FLAT_ROAD_MATERIALS = new Set([
+  "Fine asphalt",
+  "gravel_concrete",
+  "Signal vermilion",
+  "Warm ivory",
+]);
+const FLAT_ROAD_MAX_HEIGHT = 0.15;
+const roadBounds = new THREE.Box3();
 const simplifiedMaterials = new WeakMap<THREE.MeshStandardMaterial, THREE.MeshLambertMaterial>();
+
+function isFlatRoadSurface(part: THREE.Mesh): boolean {
+  if (FLAT_ROAD_NAMES.test(part.name)) return true;
+  const material = Array.isArray(part.material) ? part.material[0] : part.material;
+  if (material && FLAT_ROAD_MATERIALS.has(material.name)) return true;
+  part.geometry.computeBoundingBox();
+  if (!part.geometry.boundingBox) return true;
+  roadBounds.copy(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
+  return roadBounds.max.y - roadBounds.min.y <= FLAT_ROAD_MAX_HEIGHT;
+}
 
 function lambertFromStandard(source: THREE.MeshStandardMaterial): THREE.MeshLambertMaterial {
   const cached = simplifiedMaterials.get(source);
@@ -48,11 +67,12 @@ export function buildTrack(
   if (road) {
     const surface = road.clone(true);
     surface.updateMatrixWorld(true);
-    // Flat, overlapping road markings receive the sunset shadows without
-    // casting coplanar shadows onto the asphalt underneath.
+    // Flat road surfaces (asphalt, gravel shoulders, painted curbs) receive shadows
+    // without wasting shadow-pass draws or casting coplanar shadows; vertical structures keep casting.
     surface.traverse((part) => {
       if (!(part instanceof THREE.Mesh)) return;
-      part.castShadow = false;
+      part.castShadow = !isFlatRoadSurface(part);
+      part.receiveShadow = true;
       textureRoad(part, track, tier);
     });
     group.add(surface);
@@ -238,6 +258,8 @@ function emergencyRoad(samples: TrackSample[], tier: QualityTier): THREE.Mesh {
       ? new THREE.MeshLambertMaterial({ color: 0x303b3d, side: THREE.DoubleSide })
       : new THREE.MeshStandardMaterial({ color: 0x303b3d, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
   mesh.userData.owned = true;
   return mesh;
 }

@@ -181,6 +181,10 @@ const SLOW_MS = 18;
  * so a GPU that never once keeps up cannot pass its own pace off as the display's.
  */
 const SLOW_MARGIN = 1.15;
+/** Fastest-frame ceiling (ms) indicating a >90 Hz display capable of integer frame pacing. */
+const HIGH_REFRESH_FAST_MS = 12;
+/** p90/p10 spread on a >90 Hz display that signals VSync judder (e.g. 8.3 ms / 16.7 ms bouncing). */
+const JUDDER_RATIO = 1.45;
 /** Under a 30 fps cap (Chrome's Energy Saver) the typical frame takes two refreshes... */
 const CAPPED_MEDIAN_MS = 36;
 /** ...and hardly any frame is faster, however much the timing jitters. */
@@ -189,12 +193,110 @@ const STEP = 0.85;
 /** Giving up a tier lasts across races, so it takes this many slow windows in a row at the floor. */
 const FLOOR_WINDOWS = 2;
 
-export type AdaptiveDecision = number | "shadows-off" | "downgrade";
+const REFRESH_SAMPLES = 24;
+const MIN_REFRESH_INTERVAL_MS = 2;
+const COMMON_REFRESH_RATES = [50, 60, 75, 90, 120, 144, 165, 240] as const;
+
+function snapRefreshRate(hz: number): number {
+  let best: number = COMMON_REFRESH_RATES[0];
+  let bestDiff = Math.abs(hz - best);
+  for (let i = 1; i < COMMON_REFRESH_RATES.length; i++) {
+    const rate = COMMON_REFRESH_RATES[i];
+    const diff = Math.abs(hz - rate);
+    if (diff < bestDiff) {
+      best = rate;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
 
 /**
- * Watches a race's frame pacing, fed every rAF timestamp, and says when to draw
- * fewer pixels: a lower pixel ratio, live "shadows-off" relief once at the floor,
- * or "downgrade" if frames stay slow. It never raises the ratio, so the image does not pump.
+ * Measures the display's native refresh rate from early rAF timestamps and, once
+ * engaged on a >90 Hz panel, paces rendering to an exact integer VSync divisor
+ * (60 FPS on 120/240 Hz, 72 FPS on 144 Hz, 82.5 FPS on 165 Hz) with zero pulldown judder.
+ */
+export class FramePacer {
+  private _refreshHz = 60;
+  private _divisor = 1;
+  private measured = false;
+  private previous: number | null = null;
+  private readonly samples: number[] = [];
+  private frameCount = 0;
+
+  get refreshHz(): number {
+    return this._refreshHz;
+  }
+
+  get divisor(): number {
+    return this._divisor;
+  }
+
+  /** Integer 60fps-class VSync divisor for the detected panel (1 for <= 90 Hz displays). */
+  get targetDivisor(): number {
+    return this._refreshHz <= 90 ? 1 : Math.floor(this._refreshHz / 60);
+  }
+
+  /** True when the display supports a higher integer divisor than currently active. */
+  get canPace(): boolean {
+    return this._divisor < this.targetDivisor;
+  }
+
+  /**
+   * Step the VSync divisor up to the display's integer 60fps-class target.
+   * Returns the active divisor (stays 1 on <= 90 Hz displays).
+   */
+  engagePacing(): number {
+    const target = this.targetDivisor;
+    if (target <= 1 || this._divisor >= target) return this._divisor;
+    this._divisor = target;
+    this.frameCount = 0;
+    return this._divisor;
+  }
+
+  /**
+   * Decide whether this rAF tick should render. Feeds refresh-rate estimation while
+   * unpaced; when paced, renders strictly every `divisor`-th tick.
+   */
+  shouldRender(now: number): boolean {
+    if (this._divisor === 1) {
+      if (!this.measured) {
+        const previous = this.previous;
+        this.previous = now;
+        if (previous !== null) {
+          const interval = now - previous;
+          if (interval >= MIN_REFRESH_INTERVAL_MS && interval <= PAUSE_MS) {
+            this.samples.push(interval);
+            if (this.samples.length >= REFRESH_SAMPLES) {
+              this.samples.sort((a, b) => a - b);
+              const p10 = this.samples[Math.floor(this.samples.length * 0.1)];
+              this._refreshHz = snapRefreshRate(1000 / p10);
+              this.measured = true;
+              this.samples.length = 0;
+            }
+          }
+        }
+      }
+      return true;
+    }
+    this.frameCount = (this.frameCount + 1) % this._divisor;
+    return this.frameCount === 0;
+  }
+
+  /** Reset timing phase after a pause such as tab visibility restore. */
+  reset(): void {
+    this.previous = null;
+    this.frameCount = 0;
+  }
+}
+
+export type AdaptiveDecision = number | "pace" | "shadows-off" | "downgrade";
+
+/**
+ * Watches a race's frame pacing, fed every rAF timestamp, and says when to back off:
+ * integer VSync `"pace"` on >90 Hz displays first, then a lower pixel ratio, live
+ * `"shadows-off"` relief once at the floor, or `"downgrade"` if frames stay slow.
+ * It never raises the ratio, so the image does not pump.
  */
 export class AdaptiveResolution {
   private previous: number | null = null;
@@ -202,6 +304,7 @@ export class AdaptiveResolution {
   private windowStart = 0;
   private intervals: number[] = [];
   private slowAtFloor = 0;
+  private paced = false;
   private shadowsDisabled = false;
   private finished = false;
 
@@ -209,7 +312,13 @@ export class AdaptiveResolution {
     private pixelRatio: number,
     private readonly floor: number,
     private readonly canDisableShadows = false,
+    private canPace = false,
   ) {}
+
+  /** Inform the monitor whether the display supports integer frame pacing (>90 Hz). */
+  setCanPace(canPace: boolean): void {
+    this.canPace = canPace;
+  }
 
   /** Synchronize the monitor when a viewport resize lowers the active pixel-ratio cap. */
   clampPixelRatio(cap: number): void {
@@ -241,9 +350,17 @@ export class AdaptiveResolution {
     this.intervals.length = 0;
     const fiftyHz = p10 >= 19.5 && p10 <= 20.8;
     const slow = fiftyHz ? p10 * SLOW_MARGIN : SLOW_MS;
-    if (p90 <= slow) {
+    const highRefreshJudder =
+      this.canPace && !this.paced && p10 < HIGH_REFRESH_FAST_MS && p90 > p10 * JUDDER_RATIO;
+    if (p90 <= slow && !highRefreshJudder) {
       this.slowAtFloor = 0;
       return null;
+    }
+    if (this.canPace && !this.paced) {
+      this.paced = true;
+      this.resumeAt = now + COOLDOWN_MS;
+      this.slowAtFloor = 0;
+      return "pace";
     }
     // A 30 fps cap and a GPU running 18-25 ms under 60 Hz vsync look identical (33.3 ms).
     // Keep probing down to the floor (and live shadow relief) so a GPU just over budget

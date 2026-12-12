@@ -52,6 +52,7 @@ import {
   capPixelRatio,
   CHEAP_RENDER,
   downgradeQuality,
+  FramePacer,
   renderQuality,
 } from "./quality";
 import { E2eSeam } from "./e2e-seam";
@@ -124,6 +125,7 @@ export class Game {
   private seam: E2eSeam | null = null;
   private readonly started: Promise<void>;
   private readonly resolution: AdaptiveResolution | null;
+  private readonly framePacer = new FramePacer();
   private adaptiveRatio = Number.POSITIVE_INFINITY;
   private resizePending = false;
   private pacer: PacerOverlay | null = null;
@@ -377,6 +379,7 @@ export class Game {
       this.animation = 0;
       return;
     }
+    this.framePacer.reset();
     this.car.resetAccumulator();
     this.restartFrameClock();
     this.startSendTimer();
@@ -622,6 +625,13 @@ export class Game {
   private frame = (now: number): void => {
     this.animation = 0;
     if (this.disposed || document.hidden) return;
+    if (!CHEAP_RENDER && !this.seam?.driving) {
+      if (!this.framePacer.shouldRender(now)) {
+        this.animation = requestAnimationFrame(this.frame);
+        return;
+      }
+      this.resolution?.setCanPace(this.framePacer.canPace);
+    }
     if (this.resizePending) this.applyResize();
     this.gamepads.beginFrame();
     this.adaptResolution(now);
@@ -759,7 +769,10 @@ export class Game {
   private adaptResolution(now: number): void {
     const step = this.resolution?.frame(now) ?? null;
     if (step === null) return;
-    if (step === "shadows-off") {
+    if (step === "pace") {
+      this.framePacer.engagePacing();
+      this.resolution?.setCanPace(this.framePacer.canPace);
+    } else if (step === "shadows-off") {
       this.disableShadowsLive();
     } else if (step === "downgrade") {
       this.disableShadowsLive();

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AdaptiveResolution,
   capPixelRatio,
+  FramePacer,
   tierForRenderer,
   type AdaptiveDecision,
 } from "./quality";
@@ -32,6 +33,17 @@ function run(
     clock.now += pattern[i % pattern.length];
   }
   return decisions;
+}
+
+/** Feed frames cycling through `intervals` (ms) into a `FramePacer`, returning the last timestamp. */
+function feedPacer(pacer: FramePacer, intervals: number[], count = 30, start = 0): number {
+  let now = start;
+  pacer.shouldRender(now);
+  for (let i = 0; i < count; i++) {
+    now += intervals[i % intervals.length];
+    pacer.shouldRender(now);
+  }
+  return now;
 }
 
 describe("tierForRenderer", () => {
@@ -276,5 +288,145 @@ describe("AdaptiveResolution", () => {
     for (let i = 1; i < times.length; i++)
       expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(1700);
     expect(decisions.map(([, decision]) => decision)).toEqual([1.49, 1.27, 1.08, 1, "downgrade"]);
+  });
+
+  it("leaves smooth 120 Hz and 144 Hz panels unpaced", () => {
+    expect(run(new AdaptiveResolution(1.5, 0.85, true, true), [8.1, 8.33, 8.6], 30)).toEqual([]);
+    expect(run(new AdaptiveResolution(1.5, 0.85, true, true), [6.7, 6.94, 7.2], 30)).toEqual([]);
+  });
+
+  it("emits pace before lowering resolution on a juddering 120 Hz ProMotion panel", () => {
+    const monitor = new AdaptiveResolution(1.5, 0.85, true, true);
+    const clock = { now: 0 };
+    // Bouncing between 1 and 2 refreshes (8.33 ms / 16.67 ms): p90 <= 18 ms but heavy VSync judder.
+    expect(run(monitor, [8.33, 16.67], 3, clock)).toEqual(["pace"]);
+    // Once paced at exact 1:2 (60.0 FPS), full resolution and shadows stay intact.
+    expect(run(monitor, [16.67], 30, clock)).toEqual([]);
+  });
+
+  it("emits pace before lowering resolution on a juddering 144 Hz panel", () => {
+    const monitor = new AdaptiveResolution(1.5, 0.85, true, true);
+    const clock = { now: 0 };
+    expect(run(monitor, [6.94, 13.89], 3, clock)).toEqual(["pace"]);
+    // Once paced at exact 1:2 (72.0 FPS), full resolution stays intact.
+    expect(run(monitor, [13.89], 30, clock)).toEqual([]);
+  });
+
+  it("paces first via setCanPace, waits out cooldown, then adapts resolution if still slow", () => {
+    const monitor = new AdaptiveResolution(1.5, 1, true);
+    monitor.setCanPace(true);
+    const decisions: [number, AdaptiveDecision][] = [];
+    for (let now = 0, i = 0; now < 30_000; now += [16.7, 25][i++ % 2]) {
+      const decision = monitor.frame(now);
+      if (decision !== null) decisions.push([now, decision]);
+    }
+    expect(decisions.map(([, decision]) => decision)).toEqual([
+      "pace",
+      1.27,
+      1.08,
+      1,
+      "shadows-off",
+      "downgrade",
+    ]);
+    // Cooldown after "pace" must give the paced cadence a clean window before judging again.
+    expect(decisions[1][0] - decisions[0][0]).toBeGreaterThanOrEqual(1700);
+  });
+});
+
+describe("FramePacer", () => {
+  it("defaults to 60 Hz unpaced until measured", () => {
+    const pacer = new FramePacer();
+    expect(pacer.refreshHz).toBe(60);
+    expect(pacer.divisor).toBe(1);
+    expect(pacer.targetDivisor).toBe(1);
+    expect(pacer.canPace).toBe(false);
+    expect(pacer.engagePacing()).toBe(1);
+  });
+
+  it.each([
+    [50, 1],
+    [60, 1],
+    [75, 1],
+    [90, 1],
+    [120, 2],
+    [144, 2],
+    [165, 2],
+    [240, 4],
+  ])("detects %i Hz and computes integer 60fps-class divisor %i", (hz, expectedDivisor) => {
+    const pacer = new FramePacer();
+    feedPacer(pacer, [1000 / hz]);
+    expect(pacer.refreshHz).toBe(hz);
+    expect(pacer.targetDivisor).toBe(expectedDivisor);
+    expect(pacer.divisor).toBe(1);
+    expect(pacer.canPace).toBe(expectedDivisor > 1);
+    expect(pacer.engagePacing()).toBe(expectedDivisor);
+    expect(pacer.divisor).toBe(expectedDivisor);
+    expect(pacer.canPace).toBe(false);
+  });
+
+  it("detects 120 Hz even when bouncing 8.33/16.67 ms and ignores stalls or duplicate ticks", () => {
+    const pacer = new FramePacer();
+    let now = 0;
+    pacer.shouldRender(now);
+    pacer.shouldRender(now); // duplicate timestamp (0 ms) ignored
+    now += 500;
+    pacer.shouldRender(now); // long stall (> 250 ms) ignored
+    feedPacer(pacer, [8.33, 16.67, 16.67], 26, now);
+    expect(pacer.refreshHz).toBe(120);
+    expect(pacer.targetDivisor).toBe(2);
+    expect(pacer.canPace).toBe(true);
+  });
+
+  it("never skips frames on <= 90 Hz panels even if engagePacing is called", () => {
+    for (const hz of [50, 60, 75, 90]) {
+      const pacer = new FramePacer();
+      let now = feedPacer(pacer, [1000 / hz]);
+      expect(pacer.engagePacing()).toBe(1);
+      for (let i = 0; i < 20; i++) {
+        now += 1000 / hz;
+        expect(pacer.shouldRender(now)).toBe(true);
+      }
+    }
+  });
+
+  it("renders on exact integer VSync cadence with zero drift when paced", () => {
+    const pacer120 = new FramePacer();
+    let now = feedPacer(pacer120, [1000 / 120]);
+    expect(pacer120.engagePacing()).toBe(2);
+    const pattern120: boolean[] = [];
+    for (let i = 0; i < 8; i++) {
+      now += 1000 / 120;
+      pattern120.push(pacer120.shouldRender(now));
+    }
+    expect(pattern120).toEqual([false, true, false, true, false, true, false, true]);
+
+    const pacer240 = new FramePacer();
+    now = feedPacer(pacer240, [1000 / 240]);
+    expect(pacer240.engagePacing()).toBe(4);
+    let rendered = 0;
+    for (let i = 0; i < 1000; i++) {
+      now += 1000 / 240;
+      if (pacer240.shouldRender(now)) rendered++;
+    }
+    expect(rendered).toBe(250);
+  });
+
+  it("resets frame phase cleanly on reset() while preserving detected rate and divisor", () => {
+    const pacer = new FramePacer();
+    let now = feedPacer(pacer, [1000 / 240]);
+    expect(pacer.engagePacing()).toBe(4);
+    // Advance mid-cycle (2 skipped ticks).
+    expect(pacer.shouldRender((now += 1000 / 240))).toBe(false);
+    expect(pacer.shouldRender((now += 1000 / 240))).toBe(false);
+
+    pacer.reset();
+    expect(pacer.refreshHz).toBe(240);
+    expect(pacer.divisor).toBe(4);
+    const afterReset: boolean[] = [];
+    for (let i = 0; i < 4; i++) {
+      now += 1000 / 240;
+      afterReset.push(pacer.shouldRender(now));
+    }
+    expect(afterReset).toEqual([false, false, false, true]);
   });
 });

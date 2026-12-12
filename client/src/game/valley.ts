@@ -7,8 +7,8 @@ import type { QualityTier } from "./quality";
 const WORLD = new THREE.Box3(new THREE.Vector3(-576, 0, -576), new THREE.Vector3(576, 0, 576));
 const STEP_BY_TIER: Record<QualityTier, number> = { high: 6, medium: 8, low: 10 };
 const DENSITY_BY_TIER: Record<QualityTier, number> = { high: 1.25, medium: 0.9, low: 0.45 };
-const VALLEY_CHUNKS = 4;
-const FOREST_CELLS = 6;
+const VALLEY_CHUNKS = 3;
+const FOREST_CELLS = 4;
 const GRID_CELL = 32;
 /** Terrain height, verge blend, and forest exclusion all saturate by 130 m. */
 const VALLEY_MAX_CLEARANCE = 130;
