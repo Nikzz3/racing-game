@@ -4,7 +4,7 @@ import { createRidges, createSky, reflectionMap, type SkyColors } from "./atmosp
 import { disposeMaterials } from "./car";
 import { getModel, instancedFromModel, setTextureAnisotropy } from "./models";
 import { clearance, treeline, valley } from "./valley";
-import { renderQuality, type RenderQuality } from "./quality";
+import { capPixelRatio, renderQuality, type RenderQuality } from "./quality";
 
 export interface SceneBundle {
   scene: THREE.Scene;
@@ -60,6 +60,10 @@ const FOLLOW_DISTANCE = 10;
 const EYE_HEIGHT = 4.6;
 const look = new THREE.Vector3();
 const eye = new THREE.Vector3();
+const sunForward = new THREE.Vector3();
+const sunRight = new THREE.Vector3();
+const sunUp = new THREE.Vector3();
+const sunTarget = new THREE.Vector3();
 
 export function createScene(
   container: HTMLElement,
@@ -67,21 +71,28 @@ export function createScene(
   preset: ScenePreset = "sunset",
 ): SceneBundle {
   const { sun: light, sky, fog, hemisphere } = LOOKS[preset];
+  const quality = renderQuality();
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(sky.horizon);
   scene.fog = new THREE.Fog(sky.horizon, fog.near, fog.far);
-  scene.add(createSky(sky, light.offset));
+  scene.add(createSky(sky, light.offset, quality.tier));
   scene.environment = reflectionMap(sky, light.offset);
   scene.environmentIntensity = 0.62;
   const camera = new THREE.PerspectiveCamera(
     64,
     container.clientWidth / Math.max(1, container.clientHeight),
     0.5,
-    2400,
+    fog.far < 300 ? fog.far + 40 : 2200,
   );
-  const quality = renderQuality();
   const renderer = raceRenderer(quality);
-  renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio));
+  renderer.setPixelRatio(
+    capPixelRatio(
+      devicePixelRatio,
+      quality,
+      container.clientWidth,
+      Math.max(1, container.clientHeight),
+    ),
+  );
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.info.reset();
   container.append(renderer.domElement);
@@ -90,12 +101,14 @@ export function createScene(
   const sun = new THREE.DirectionalLight(light.color, light.intensity);
   sun.position.copy(light.offset);
   sun.castShadow = quality.shadows;
-  sun.shadow.mapSize.set(1024, 1024);
+  const shadowSize = quality.tier === "high" ? 1024 : 512;
+  const shadowExtent = quality.tier === "high" ? 48 : 42;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
   Object.assign(sun.shadow.camera, {
-    left: -65,
-    right: 65,
-    top: 65,
-    bottom: -65,
+    left: -shadowExtent,
+    right: shadowExtent,
+    top: shadowExtent,
+    bottom: -shadowExtent,
     near: 1,
     far: 400,
   });
@@ -104,13 +117,15 @@ export function createScene(
   scene.add(sun, sun.target);
   // Textures upload per context, so a new race picks up a lowered tier's filtering.
   setTextureAnisotropy(quality.anisotropy);
-  const terrain = valley(samples);
-  const low = quality.tier === "low";
-  scene.add(
-    terrain.ground,
-    createRidges(sky, light.offset, scene.fog, low),
-    treeline(terrain, sun, low),
-  );
+  const terrain = valley(samples, undefined, quality.tier);
+  const ridges = createRidges(sky, light.offset, scene.fog, quality.tier);
+  // Group static terrain, forest and ridges under a plain Object3D container so
+  // scene-level Group lookups (e.g. car meshes) keep seeing only dynamic actors.
+  const scenery = new THREE.Object3D();
+  scenery.name = "scenery";
+  scenery.add(terrain.ground, treeline(terrain, sun, quality.tier));
+  if (ridges) scenery.add(ridges);
+  scene.add(scenery);
   scatterEnvironment(scene, samples, multiDraw, terrain.heightAt);
   // Everything added so far stays put; only the sun and its target follow the car.
   // The root never moves either, so it stops re-forcing every descendant's update.
@@ -151,7 +166,7 @@ function raceRenderer(quality: RenderQuality): THREE.WebGLRenderer {
     powerPreference: "high-performance",
   });
   renderer.shadowMap.enabled = quality.shadows;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
   const created = { renderer, quality, lost: false };
@@ -166,7 +181,7 @@ export function disposeRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.forceContextLoss();
   renderer.dispose();
 }
-/** Releases what the world built for itself; the race renderer and the asset library stay. */
+/** Releases what the world built for itself; the race renderer, cached env maps and asset library stay. */
 export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
   scene.traverse((part) => {
     if (part instanceof THREE.InstancedMesh || part instanceof THREE.BatchedMesh) part.dispose();
@@ -175,7 +190,7 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
       disposeMaterials(part.material);
     }
   });
-  scene.environment?.dispose();
+  scene.environment = null;
   sun.shadow.dispose();
   renderer.renderLists.dispose();
   // Free the full-screen drawing buffer until the next race sizes it again.
@@ -183,6 +198,27 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
   scene.clear();
 }
 export function updateSun({ sun, sunOffset }: SceneBundle, x: number, z: number): void {
+  const width = sun.shadow.camera.right - sun.shadow.camera.left;
+  const texel = sun.shadow.mapSize.x > 0 && width > 0 ? width / sun.shadow.mapSize.x : 0;
+  if (texel > 0) {
+    sunForward.copy(sunOffset).normalize();
+    sunRight.crossVectors(THREE.Object3D.DEFAULT_UP, sunForward);
+    if (sunRight.lengthSq() < 1e-8) sunRight.set(1, 0, 0);
+    else sunRight.normalize();
+    sunUp.crossVectors(sunForward, sunRight);
+    sunTarget.set(x, 0, z);
+    const u = Math.round(sunTarget.dot(sunRight) / texel) * texel;
+    const v = Math.round(sunTarget.dot(sunUp) / texel) * texel;
+    const w = sunTarget.dot(sunForward);
+    sunTarget
+      .set(0, 0, 0)
+      .addScaledVector(sunRight, u)
+      .addScaledVector(sunUp, v)
+      .addScaledVector(sunForward, w);
+    sun.target.position.copy(sunTarget);
+    sun.position.copy(sunTarget).add(sunOffset);
+    return;
+  }
   sun.position.set(x + sunOffset.x, sunOffset.y, z + sunOffset.z);
   sun.target.position.set(x, 0, z);
 }
@@ -214,6 +250,84 @@ export function followCar(
   camera.lookAt(look);
 }
 
+const scatterLambert = new Map<string, THREE.MeshLambertMaterial>();
+
+function sharedWhiteLambert(side: THREE.Side, flatShading: boolean): THREE.MeshLambertMaterial {
+  const key = `${side}|${flatShading}`;
+  const cached = scatterLambert.get(key);
+  if (cached) return cached;
+  const material = new THREE.MeshLambertMaterial({ color: 0xffffff, side, flatShading });
+  scatterLambert.set(key, material);
+  return material;
+}
+
+function isPlainLambert(material: THREE.Material): material is THREE.MeshLambertMaterial {
+  return (
+    material instanceof THREE.MeshLambertMaterial &&
+    !material.vertexColors &&
+    !material.transparent &&
+    material.opacity === 1 &&
+    material.alphaTest === 0 &&
+    material.emissive.getHex() === 0 &&
+    !material.map &&
+    !material.alphaMap &&
+    !material.aoMap &&
+    !material.bumpMap &&
+    !material.emissiveMap &&
+    !material.envMap &&
+    !material.lightMap &&
+    !material.normalMap &&
+    !material.specularMap
+  );
+}
+
+function batchGeometryKey(geometry: THREE.BufferGeometry): string {
+  const attrs = Object.entries(geometry.attributes)
+    .map(
+      ([name, attr]) =>
+        `${name}:${attr.itemSize}:${attr.normalized}:${attr.array.constructor.name}`,
+    )
+    .sort()
+    .join(";");
+  return `${Boolean(geometry.index)}|${attrs}`;
+}
+
+interface ScatterEntry {
+  geometry: THREE.BufferGeometry;
+  localMatrix: THREE.Matrix4;
+  transforms: THREE.Matrix4[];
+  color: THREE.Color;
+}
+
+interface ScatterBucket {
+  material: THREE.Material;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  entries: ScatterEntry[];
+}
+
+function addScatteredFallback(
+  scene: THREE.Scene,
+  model: THREE.Group,
+  name: string,
+  matrices: THREE.Matrix4[],
+  shadow: boolean,
+  receiveShadow: boolean,
+  tint: THREE.Color,
+  multiDraw: boolean,
+): void {
+  const group = instancedFromModel(model, matrices, shadow, multiDraw);
+  group.name = `nature:${name}`;
+  // Tint instances only. The Blender surfaces also appear under showroom lighting.
+  group.traverse((part) => {
+    if (!receiveShadow && part instanceof THREE.Mesh) part.receiveShadow = false;
+    if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) return;
+    const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
+    for (let i = 0; i < count; i++) part.setColorAt(i, tint);
+  });
+  scene.add(group);
+}
+
 function scatterEnvironment(
   scene: THREE.Scene,
   samples: TrackSample[],
@@ -240,6 +354,7 @@ function scatterEnvironment(
       min: 2,
       range: 4,
       shadow: true,
+      receiveShadow: true,
     },
     {
       names: ["rock_largeA", "rock_largeC", "rock_largeE"],
@@ -248,7 +363,8 @@ function scatterEnvironment(
       clearance: 28,
       min: 2,
       range: 5,
-      shadow: true,
+      shadow: false,
+      receiveShadow: false,
     },
     {
       names: ["grass_large", "flower_redA", "flower_yellowA"],
@@ -258,11 +374,13 @@ function scatterEnvironment(
       min: 1,
       range: 1,
       shadow: false,
+      receiveShadow: false,
     },
   ];
   const position = new THREE.Vector3(),
     rotation = new THREE.Quaternion(),
     scale = new THREE.Vector3();
+  const buckets = new Map<string, ScatterBucket>();
   for (const spec of categories) {
     const placements = new Map(spec.names.map((name) => [name, [] as THREE.Matrix4[]]));
     for (let placed = 0, attempt = 0; placed < spec.count && attempt < spec.count * 25; attempt++) {
@@ -279,15 +397,98 @@ function scatterEnvironment(
     }
     for (const [name, matrices] of placements) {
       const model = getModel(`nature:${name}`);
-      if (!model) continue;
-      const group = instancedFromModel(model, matrices, spec.shadow, multiDraw);
-      // Tint instances only. The Blender surfaces also appear under showroom lighting.
-      for (const part of group.children) {
-        if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) continue;
-        const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
-        for (let i = 0; i < count; i++) part.setColorAt(i, spec.tint);
+      if (!model || matrices.length === 0) continue;
+      if (!multiDraw) {
+        addScatteredFallback(
+          scene,
+          model,
+          name,
+          matrices,
+          spec.shadow,
+          spec.receiveShadow,
+          spec.tint,
+          false,
+        );
+        continue;
       }
-      scene.add(group);
+      model.updateMatrixWorld(true);
+      const parts: THREE.Mesh[] = [];
+      model.traverse((part) => {
+        if (part instanceof THREE.Mesh) parts.push(part);
+      });
+      if (parts.length === 0) continue;
+      if (parts.some((part) => Array.isArray(part.material))) {
+        addScatteredFallback(
+          scene,
+          model,
+          name,
+          matrices,
+          spec.shadow,
+          spec.receiveShadow,
+          spec.tint,
+          true,
+        );
+        continue;
+      }
+      for (const part of parts) {
+        if (!part.geometry.getAttribute("position")) continue;
+        const source = part.material as THREE.Material;
+        const plain = isPlainLambert(source);
+        const material = plain ? sharedWhiteLambert(source.side, source.flatShading) : source;
+        const color = plain ? source.color.clone().multiply(spec.tint) : spec.tint;
+        const key = `${spec.shadow}|${spec.receiveShadow}|${material.uuid}|${batchGeometryKey(part.geometry)}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            material,
+            castShadow: spec.shadow,
+            receiveShadow: spec.receiveShadow,
+            entries: [],
+          };
+          buckets.set(key, bucket);
+        }
+        bucket.entries.push({
+          geometry: part.geometry,
+          localMatrix: part.matrixWorld.clone(),
+          transforms: matrices,
+          color,
+        });
+      }
     }
+  }
+  const worldMatrix = new THREE.Matrix4();
+  for (const bucket of buckets.values()) {
+    const uniqueGeometries = new Set<THREE.BufferGeometry>();
+    let maxInstances = 0;
+    for (const entry of bucket.entries) {
+      uniqueGeometries.add(entry.geometry);
+      maxInstances += entry.transforms.length;
+    }
+    let maxVertices = 0;
+    let maxIndices = 0;
+    for (const geometry of uniqueGeometries) {
+      maxVertices += geometry.getAttribute("position").count;
+      maxIndices += geometry.index?.count ?? 0;
+    }
+    const batch = new THREE.BatchedMesh(maxInstances, maxVertices, maxIndices, bucket.material);
+    if (!bucket.material.transparent) batch.sortObjects = false;
+    batch.castShadow = bucket.castShadow;
+    batch.receiveShadow = bucket.receiveShadow;
+    batch.name = bucket.castShadow ? "nature:shadow-batch" : "nature:batch";
+    const geometryIds = new Map<THREE.BufferGeometry, number>();
+    for (const entry of bucket.entries) {
+      let geometryId = geometryIds.get(entry.geometry);
+      if (geometryId === undefined) {
+        geometryId = batch.addGeometry(entry.geometry);
+        geometryIds.set(entry.geometry, geometryId);
+      }
+      for (const transform of entry.transforms) {
+        const instanceId = batch.addInstance(geometryId);
+        batch.setMatrixAt(instanceId, worldMatrix.multiplyMatrices(transform, entry.localMatrix));
+        batch.setColorAt(instanceId, entry.color);
+      }
+    }
+    batch.computeBoundingSphere();
+    scene.add(batch);
   }
 }

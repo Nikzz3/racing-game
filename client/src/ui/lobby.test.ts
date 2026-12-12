@@ -590,8 +590,13 @@ describe("Lobby Jev controls", () => {
     expect(cbs.onReferenceLap).not.toHaveBeenCalled();
   });
 
-  it("labels Watch Jev Lap with the bundled lap's time", () => {
-    expect(q(".lb-jev-lap-btn").textContent).toBe(`▶ Watch Jev Lap · ${formatMs(JEV_LAP!.timeMs)}`);
+  it("labels Watch Jev Lap with the bundled lap's time once Race Setup opens", async () => {
+    enterSettings();
+    await vi.waitFor(() =>
+      expect(q(".lb-jev-lap-btn").textContent).toBe(
+        `▶ Watch Jev Lap · ${formatMs(JEV_LAP!.timeMs)}`,
+      ),
+    );
     expect(q(".lb-jev-lap-btn").textContent).toMatch(/^▶ Watch Jev Lap · \d:\d\d\.\d{3}$/);
   });
 
@@ -1517,5 +1522,50 @@ describe("Lobby desktop update notice", () => {
     onStateCb!({ status: "error", message: "offline" });
     button()!.click();
     expect(updates.check).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Lobby deferred updates while hidden", () => {
+  beforeEach(mountSetup);
+
+  it("defers DOM rebuilds while hidden during a race and flushes them on show()", () => {
+    const roomsBefore = q(".room-list").innerHTML;
+    const boardBefore = q(".lb-list").innerHTML;
+    lobby.hide();
+    lobby.setRooms([
+      {
+        id: "r1",
+        name: "Mid-Race Room",
+        players: 3,
+        difficulty: "medium",
+        track: "sunset-ridge",
+      },
+    ]);
+    lobby.setLeaderboard([entry({ name: "Zoe", timeMs: 25000, hasReplay: true })]);
+    lobby.setStandings([standing({ bestMs: targets().gold })]);
+    lobby.setDaily({
+      challenge: {
+        number: 7,
+        date: "2027-02-22",
+        track: "stormhaven",
+        difficulty: "hard",
+        variant: "race",
+        scene: "sunset",
+      },
+      entries: [{ name: "Zoe", timeMs: 30000 }],
+    });
+
+    // Hidden DOM stays untouched during the race, while state getters remain current.
+    expect(q(".room-list").innerHTML).toBe(roomsBefore);
+    expect(q(".lb-list").innerHTML).toBe(boardBefore);
+    expect(q(".daily").hidden).toBe(true);
+    expect(lobby.standings).toHaveLength(1);
+
+    lobby.show();
+    expect(q(".room-list").textContent).toContain("Mid-Race Room");
+    expect(names()).toEqual(["Zoe"]);
+    expect(q(".daily").hidden).toBe(false);
+    expect(q(".daily-number").textContent).toBe("DAILY #7");
+    expect(q(".medal-best").textContent).toContain("Gold medal");
   });
 });

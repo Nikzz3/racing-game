@@ -7,7 +7,7 @@ vi.mock("./car", async (importOriginal) => {
 });
 
 import type { PlayerSnapshot, Variant } from "@racing/shared";
-import { createCarMesh, disposeCarMesh, resolveVariant } from "./car";
+import { animateCar, createCarMesh, disposeCarMesh, resolveVariant } from "./car";
 import { INTERPOLATION_DELAY_MS, RemotePlayers } from "./remote";
 import { ServerClock } from "./server-clock";
 
@@ -540,5 +540,33 @@ describe("RemotePlayers during a race", () => {
     drawAt(rp, 25);
     expect(meshes.get("spectator")!.visible).toBe(true);
     expect(rp.obstacles()).toHaveLength(2);
+  });
+
+  it("skips updating hidden spectators and reuses output arrays in positions() and obstacles()", () => {
+    const meshes = new Map<string, THREE.Group>();
+    vi.mocked(createCarMesh)
+      .mockReset()
+      .mockImplementation((id) => meshes.set(id, new THREE.Group()).get(id)!);
+    vi.mocked(animateCar).mockClear();
+    const rp = new RemotePlayers(makeMockScene(), "me");
+    for (const t of [0, 50])
+      rp.onSnapshot(
+        [
+          { ...makeSnapshot("racer"), x: t / 10 },
+          { ...makeSnapshot("spectator"), z: t / 10 },
+        ],
+        t,
+      );
+    rp.setRacing(new Set(["racer"]));
+    drawAt(rp, 25);
+    expect(animateCar).toHaveBeenCalledTimes(1);
+    expect(animateCar).toHaveBeenCalledWith(meshes.get("racer"), expect.any(Number), 0, 1 / 60);
+
+    const firstPositions = rp.positions();
+    const secondPositions = rp.positions();
+    expect(secondPositions).toBe(firstPositions);
+    const firstObstacles = rp.obstacles();
+    const secondObstacles = rp.obstacles();
+    expect(secondObstacles).toBe(firstObstacles);
   });
 });

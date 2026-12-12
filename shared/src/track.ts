@@ -69,15 +69,57 @@ function sampleTrack(controlPoints: readonly [number, number][]): TrackSample[] 
   });
 }
 
-/** Nearest centerline sample to a world position (full scan; 512 points is ~1 µs). */
+export interface NearestCenterline {
+  index: number;
+  dist: number;
+}
+
+const LOCAL_SEARCH_RADIUS = 12;
+const LOCAL_FALLBACK_D2 = 225;
+
+/**
+ * Nearest centerline sample to a world position. When `hintIndex` is given, searches
+ * a ±12 sample window first and falls back to a full scan only if >15 m away, writing
+ * into `out` when provided to avoid per-step allocations.
+ */
 export function nearestCenterline(
   x: number,
   z: number,
   samples: TrackSample[],
-): { index: number; dist: number } {
+  hintIndex?: number,
+  out?: NearestCenterline,
+): NearestCenterline {
+  const n = samples.length;
   let best = 0;
   let bestD2 = Infinity;
-  for (let i = 0; i < samples.length; i++) {
+  if (hintIndex !== undefined && n > LOCAL_SEARCH_RADIUS * 2 + 1) {
+    const base = ((hintIndex % n) + n) % n;
+    for (let offset = -LOCAL_SEARCH_RADIUS; offset <= LOCAL_SEARCH_RADIUS; offset++) {
+      let i = base + offset;
+      if (i < 0) i += n;
+      else if (i >= n) i -= n;
+      const s = samples[i];
+      const dx = x - s.x;
+      const dz = z - s.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2 || (d2 === bestD2 && i < best)) {
+        bestD2 = d2;
+        best = i;
+      }
+    }
+    if (bestD2 <= LOCAL_FALLBACK_D2) {
+      const dist = Math.sqrt(bestD2);
+      if (out) {
+        out.index = best;
+        out.dist = dist;
+        return out;
+      }
+      return { index: best, dist };
+    }
+    best = 0;
+    bestD2 = Infinity;
+  }
+  for (let i = 0; i < n; i++) {
     const s = samples[i];
     const dx = x - s.x;
     const dz = z - s.z;
@@ -87,7 +129,13 @@ export function nearestCenterline(
       best = i;
     }
   }
-  return { index: best, dist: Math.sqrt(bestD2) };
+  const dist = Math.sqrt(bestD2);
+  if (out) {
+    out.index = best;
+    out.dist = dist;
+    return out;
+  }
+  return { index: best, dist };
 }
 
 /**

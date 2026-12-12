@@ -8,28 +8,75 @@ import {
   type TrackSample,
 } from "@racing/shared";
 import { getMaterial, getModel, instancedFromModel } from "./models";
+import { renderQuality, type QualityTier } from "./quality";
 import { freezeStatic } from "./scene";
 import { dressStart } from "./starting-grid";
 
 const BARRIER_DIST = ROAD_HALF_WIDTH + BARRIER_OFFSET;
+const FLAT_ROAD_NAMES = /Fine_asphalt|Gravel|Signal_vermilion|Warm_ivory/;
+const FLAT_ROAD_MATERIALS = new Set([
+  "Fine asphalt",
+  "gravel_concrete",
+  "Signal vermilion",
+  "Warm ivory",
+]);
+const FLAT_ROAD_MAX_HEIGHT = 0.15;
+const roadBounds = new THREE.Box3();
+const simplifiedMaterials = new WeakMap<THREE.MeshStandardMaterial, THREE.MeshLambertMaterial>();
+
+function isFlatRoadSurface(part: THREE.Mesh): boolean {
+  if (FLAT_ROAD_NAMES.test(part.name)) return true;
+  const material = Array.isArray(part.material) ? part.material[0] : part.material;
+  if (material && FLAT_ROAD_MATERIALS.has(material.name)) return true;
+  part.geometry.computeBoundingBox();
+  if (!part.geometry.boundingBox) return true;
+  roadBounds.copy(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
+  return roadBounds.max.y - roadBounds.min.y <= FLAT_ROAD_MAX_HEIGHT;
+}
+
+function lambertFromStandard(source: THREE.MeshStandardMaterial): THREE.MeshLambertMaterial {
+  const cached = simplifiedMaterials.get(source);
+  if (cached) return cached;
+  const material = new THREE.MeshLambertMaterial({
+    name: source.name,
+    color: source.color.clone(),
+    map: source.map,
+    emissive: source.emissive.clone(),
+    emissiveIntensity: source.emissiveIntensity,
+    emissiveMap: source.emissiveMap,
+    vertexColors: source.vertexColors,
+    side: source.side,
+    transparent: source.transparent,
+    opacity: source.opacity,
+    alphaTest: source.alphaTest,
+  });
+  simplifiedMaterials.set(source, material);
+  return material;
+}
 
 /** `multiDraw` as the scene's bundle reports it; see instancedFromModel. */
-export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false): void {
+export function buildTrack(
+  scene: THREE.Scene,
+  track: Track,
+  multiDraw = false,
+  tier: QualityTier = renderQuality().tier,
+): void {
   const { samples } = track;
   const group = new THREE.Group();
   const road = getModel(`track:${track.id}`);
   if (road) {
     const surface = road.clone(true);
     surface.updateMatrixWorld(true);
-    // Flat, overlapping road markings receive the sunset shadows without
-    // casting coplanar shadows onto the asphalt underneath.
+    // Flat road surfaces (asphalt, gravel shoulders, painted curbs) receive shadows
+    // without wasting shadow-pass draws or casting coplanar shadows; vertical structures keep casting.
     surface.traverse((part) => {
       if (!(part instanceof THREE.Mesh)) return;
-      part.castShadow = false;
-      textureRoad(part, track);
+      part.castShadow = !isFlatRoadSurface(part);
+      part.receiveShadow = true;
+      textureRoad(part, track, tier);
     });
     group.add(surface);
-  } else group.add(emergencyRoad(samples));
+  } else group.add(emergencyRoad(samples, tier));
   const start = samples[0];
   const heading = Math.atan2(start.dirX, start.dirZ);
   const gate = getModel("prop:start-gate")?.clone(true);
@@ -41,16 +88,25 @@ export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false):
   }
   const stand = getModel("prop:grandstand");
   if (stand) {
-    for (const offset of [-38, -18, 18, 38]) {
-      const mesh = stand.clone(true);
-      mesh.position.set(
-        start.x + start.dirX * offset - start.dirZ * 24,
-        0,
-        start.z + start.dirZ * offset + start.dirX * 24,
-      );
-      mesh.rotation.y = heading + Math.PI / 2;
-      group.add(mesh);
-    }
+    const rotation = new THREE.Quaternion().setFromAxisAngle(
+      THREE.Object3D.DEFAULT_UP,
+      heading + Math.PI / 2,
+    );
+    const scale = new THREE.Vector3(1, 1, 1);
+    const matrices = [-38, -18, 18, 38].map((offset) =>
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(
+          start.x + start.dirX * offset - start.dirZ * 24,
+          0,
+          start.z + start.dirZ * offset + start.dirX * 24,
+        ),
+        rotation,
+        scale,
+      ),
+    );
+    const stands = instancedFromModel(stand, matrices, true, multiDraw);
+    stands.name = "grandstands";
+    group.add(stands);
   }
   const barrier = getModel("prop:barrier");
   if (barrier) group.add(instancedFromModel(barrier, barrierMatrices(samples), true, multiDraw));
@@ -60,34 +116,56 @@ export function buildTrack(scene: THREE.Scene, track: Track, multiDraw = false):
 
 /** The exported asphalt and paint have no UV sets. Project the library's
  * aggregate at road scale, preserving all the authored edges and bevels. */
-function textureRoad(part: THREE.Mesh, track: Track): void {
-  const stone = getMaterial("gravel_concrete");
-  if (!stone?.map || !(part.material instanceof THREE.MeshStandardMaterial)) return;
+function textureRoad(part: THREE.Mesh, track: Track, tier: QualityTier): void {
+  if (!(part.material instanceof THREE.MeshStandardMaterial)) return;
   const asphalt = part.material.name === "Fine asphalt";
-  if (!asphalt && !["Signal vermilion", "Warm ivory"].includes(part.material.name)) return;
+  const painted = ["Signal vermilion", "Warm ivory"].includes(part.material.name);
+  const simplify = tier === "low" || (tier === "medium" && !asphalt);
+  if (!asphalt && !painted) {
+    if (simplify) part.material = lambertFromStandard(part.material);
+    return;
+  }
+  const stone = getMaterial("gravel_concrete");
+  if (!stone?.map) {
+    if (simplify) part.material = lambertFromStandard(part.material);
+    return;
+  }
 
-  const material = part.material.clone();
   const geometry = part.geometry.clone();
   part.userData.owned = true;
-  part.material = material;
   part.geometry = geometry;
-  material.map = stone.map;
-  material.normalMap = stone.normalMap;
-  material.normalScale.setScalar(asphalt ? 0.36 : 0.13);
   // Neutralise the ochre of the gravel beneath the binder and road paint.
-  material.color.multiply(new THREE.Color(3.15, 3.8, 5.15));
-  if (asphalt) {
-    material.roughness = 0.72;
-    material.roughnessMap = getMaterial("concrete_floor_worn_001")?.roughnessMap ?? null;
-    if (material.roughnessMap) material.roughness = 1;
+  const tinted = part.material.color.clone().multiply(new THREE.Color(3.15, 3.8, 5.15));
+
+  if (simplify) {
+    part.material = new THREE.MeshLambertMaterial({
+      name: part.material.name,
+      color: tinted,
+      map: stone.map,
+      vertexColors: part.material.vertexColors,
+      side: part.material.side,
+    });
+  } else {
+    const material = part.material.clone();
+    part.material = material;
+    material.map = stone.map;
+    material.normalMap = stone.normalMap;
+    material.normalScale.setScalar(asphalt ? 0.36 : 0.13);
+    material.color.copy(tinted);
+    if (asphalt) {
+      material.roughness = 0.72;
+      material.roughnessMap = getMaterial("concrete_floor_worn_001")?.roughnessMap ?? null;
+      if (material.roughnessMap) material.roughness = 1;
+    }
   }
 
   const positions = geometry.getAttribute("position");
   const uv = new THREE.BufferAttribute(new Float32Array(positions.count * 2), 2);
-  const tireOffset = asphalt
+  const withStreaks = asphalt && !simplify;
+  const tireOffset = withStreaks
     ? new THREE.BufferAttribute(new Float32Array(positions.count), 1)
     : null;
-  const line = asphalt ? racingLine(track) : null;
+  const line = withStreaks ? racingLine(track) : null;
   const point = new THREE.Vector3();
   for (let i = 0; i < positions.count; i++) {
     point.fromBufferAttribute(positions, i).applyMatrix4(part.matrixWorld);
@@ -103,7 +181,7 @@ function textureRoad(part: THREE.Mesh, track: Track): void {
   // Interpolating the lateral distance puts the worn strips exactly on the
   // actual racing line, with no separate decal pass or depth fighting.
   geometry.setAttribute("tireOffset", tireOffset);
-  material.onBeforeCompile = (shader) => {
+  part.material.onBeforeCompile = (shader) => {
     shader.vertexShader = `attribute float tireOffset;
       varying float vTireOffset;
       ${shader.vertexShader.replace(
@@ -157,7 +235,7 @@ function barrierMatrices(samples: TrackSample[]): THREE.Matrix4[] {
 }
 
 /** Keeps the circuit usable if the asset download fails. */
-function emergencyRoad(samples: TrackSample[]): THREE.Mesh {
+function emergencyRoad(samples: TrackSample[], tier: QualityTier): THREE.Mesh {
   const vertices: number[] = [],
     indices: number[] = [];
   samples.forEach((s, i) => {
@@ -175,10 +253,13 @@ function emergencyRoad(samples: TrackSample[]): THREE.Mesh {
   geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ color: 0x303b3d, side: THREE.DoubleSide }),
-  );
+  const material =
+    tier === "low"
+      ? new THREE.MeshLambertMaterial({ color: 0x303b3d, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({ color: 0x303b3d, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
   mesh.userData.owned = true;
   return mesh;
 }

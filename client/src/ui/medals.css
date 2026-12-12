@@ -87,6 +87,9 @@
 /* Here the standings sit under the lap column, so the chip moves under the lap timer,
    which these widths put at the right. */
 @media (max-width: 1000px) {
+  .hud-top-left {
+    contain: style;
+  }
   .hud-medal {
     position: fixed;
     top: 126px;
@@ -103,6 +106,9 @@
 /* Short screens centre the timer again, and touch portrait gives the timer's column to
    the standings; both leave the lap column free below. */
 @media (max-height: 500px), (pointer: coarse) and (max-width: 600px) {
+  .hud-top-left {
+    contain: layout style paint;
+  }
   .hud-medal {
     position: static;
     margin-top: 10px;
@@ -111,6 +117,9 @@
 /* Touch landscape: the warnings sit just under the lap column, so the chip waits over the
    race actions instead, clear of the slider. */
 @media (pointer: coarse) and (max-height: 500px) {
+  .hud-top-left {
+    contain: style;
+  }
   .hud-medal {
     position: fixed;
     top: auto;
@@ -248,7 +257,6 @@
   position: relative;
   width: 100%;
   height: 100%;
-  filter: drop-shadow(0 10px 16px #000a);
   animation: medal-award-drop 1.05s cubic-bezier(0.2, 0.8, 0.25, 1) both;
 }
 .medal-award .medal-shine {

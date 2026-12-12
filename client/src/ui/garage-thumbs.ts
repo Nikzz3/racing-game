@@ -15,23 +15,37 @@ export function renderVariantThumbnails(
   variants: readonly Variant[],
   onImage: (variant: Variant, url: string) => void,
   defer: (step: () => void) => void,
-): void {
+  { width = 720, height = 420 }: { width?: number; height?: number } = {},
+): () => boolean {
   const queue = variants.filter((variant) => getModel(`car:${variant}`));
-  let renderer: THREE.WebGLRenderer;
+  if (queue.length === 0) return () => false;
+  let renderer: THREE.WebGLRenderer | undefined;
+  let done = false;
+  const dispose = (): void => {
+    if (done) return;
+    done = true;
+    if (renderer) {
+      disposeRenderer(renderer);
+      renderer = undefined;
+    }
+  };
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(35, 720 / 420, 0.1, 100);
+  const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 100);
   const setup = (): void => {
+    if (done) return;
     try {
       // Eight still frames: MSAA is worth it on any GPU, just not in software.
       renderer = new THREE.WebGLRenderer({
         alpha: true,
         antialias: renderQuality().tier !== "low",
+        powerPreference: "high-performance",
         preserveDrawingBuffer: true,
       });
     } catch {
+      done = true;
       return;
     }
-    renderer.setSize(720, 420);
+    renderer.setSize(width, height);
     renderer.setPixelRatio(1);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.25;
@@ -47,9 +61,10 @@ export function renderVariantThumbnails(
     defer(next);
   };
   const next = (): void => {
+    if (done || !renderer) return;
     const variant = queue.shift();
     if (!variant) {
-      disposeRenderer(renderer);
+      dispose();
       return;
     }
     try {
@@ -64,10 +79,16 @@ export function renderVariantThumbnails(
       });
     } catch (error) {
       console.error("Car previews could not render", error);
-      disposeRenderer(renderer);
+      dispose();
       return;
     }
-    defer(next);
+    if (queue.length === 0) dispose();
+    else defer(next);
   };
   defer(setup);
+  return () => {
+    const hadRemaining = !done;
+    dispose();
+    return hadRemaining;
+  };
 }

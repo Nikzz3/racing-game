@@ -284,6 +284,7 @@ describe("pre-rework recording compatibility", () => {
       );
       expect(createCarMesh).toHaveBeenCalledWith("LegacyDriver", "LegacyDriver", variant);
       const mesh = vi.mocked(createCarMesh).mock.results[0].value;
+      frame(0);
       frame(25);
       expect(mesh.position.x).toBeCloseTo(-142.075, 6);
       expect(mesh.position.z).toBeCloseTo(38.49, 6);

@@ -144,22 +144,25 @@ const PARSERS: {
         }
       : null,
   getStandings: (v) => (isString(v.name) ? { type: "getStandings", name: v.name } : null),
-  state: (v) =>
-    isFiniteNumber(v.x) &&
-    isFiniteNumber(v.y) &&
-    isFiniteNumber(v.z) &&
-    isFiniteNumber(v.rot) &&
-    isFiniteNumber(v.speed)
-      ? {
-          type: "state",
-          x: v.x,
-          y: v.y,
-          z: v.z,
-          rot: v.rot,
-          speed: v.speed,
-          ...(isFiniteNumber(v.t) && { t: v.t }),
-        }
-      : null,
+  state: (v) => {
+    const x = v.x;
+    const y = v.y;
+    const z = v.z;
+    const rot = v.rot;
+    const speed = v.speed;
+    if (
+      !isFiniteNumber(x) ||
+      !isFiniteNumber(y) ||
+      !isFiniteNumber(z) ||
+      !isFiniteNumber(rot) ||
+      !isFiniteNumber(speed)
+    ) {
+      return null;
+    }
+    const t = v.t;
+    if (isFiniteNumber(t)) return { type: "state", x, y, z, rot, speed, t };
+    return { type: "state", x, y, z, rot, speed };
+  },
 };
 
 /**
@@ -172,9 +175,11 @@ const PARSERS: {
  */
 export function parseClientMessage(value: unknown): ClientMessage | null {
   if (typeof value !== "object" || value === null) return null;
-  const type = (value as Raw).type;
+  const v = value as Raw;
+  const type = v.type;
+  if (type === "state") return PARSERS.state(v);
   if (!isString(type) || !Object.hasOwn(PARSERS, type)) return null;
-  return PARSERS[type as ClientMessage["type"]](value as Raw);
+  return PARSERS[type as ClientMessage["type"]](v);
 }
 
 export type ServerMessage =

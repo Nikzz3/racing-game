@@ -18,7 +18,13 @@ import { createCarMesh } from "./car";
 import type { Sound } from "./sound";
 import { SoundSettings } from "./sound-settings";
 
-const linking = vi.hoisted(() => ({ programs: [] as { isReady(): boolean }[] }));
+const linking = vi.hoisted(() => ({
+  programs: [] as { isReady(): boolean }[],
+  renderer: null as {
+    render: ReturnType<typeof vi.fn>;
+    setPixelRatio: ReturnType<typeof vi.fn>;
+  } | null,
+}));
 vi.mock("three", async (importOriginal) => {
   const actual = await importOriginal<typeof THREE>();
   return {
@@ -26,9 +32,12 @@ vi.mock("three", async (importOriginal) => {
     WebGLRenderer: class {
       domElement = document.createElement("canvas");
       shadowMap = {};
-      setPixelRatio() {}
+      private pixelRatio = 1;
+      setPixelRatio = vi.fn((ratio: number) => {
+        this.pixelRatio = ratio;
+      });
       getPixelRatio() {
-        return 1;
+        return this.pixelRatio;
       }
       setSize() {}
       extensions = { has: () => true };
@@ -43,6 +52,9 @@ vi.mock("three", async (importOriginal) => {
       render = vi.fn();
       forceContextLoss() {}
       dispose() {}
+      constructor() {
+        linking.renderer = this;
+      }
     },
   };
 });
@@ -133,25 +145,44 @@ describe("local car render cadence", () => {
 
   it("starts the respawn timeline at the keypress, discarding pre-respawn frame time", () => {
     throttle();
+    tick(0); // First rAF anchors the frame clock.
     tick(1000 / 60);
     const beforeRespawn = carMesh.position.clone();
     respawn();
     const spawn = carMesh.position.clone();
-    tick(1); // A sub-step frame must stay at spawn, never blend from the old lap.
+    expect(beforeRespawn.distanceTo(spawn)).toBeGreaterThan(0);
+    tick(1); // First frame after respawn re-anchors the clock at spawn.
     expect(carMesh.position.distanceTo(spawn)).toBe(0);
     const expectedDistance = beforeRespawn.distanceTo(spawn);
     now += 400; // A long frame before the keypress must not advance the new car.
     respawn();
+    tick(0);
     tick(1000 / 60);
     expect(carMesh.position.distanceTo(spawn)).toBeCloseTo(expectedDistance, 10);
   });
 
-  it("links every Variant's car before the race starts, not when an opponent arrives", () => {
+  it("links every Variant's car once per renderer lifetime, not on every race entry", async () => {
+    // Force a fresh renderer so this test observes first-time precompilation.
+    document.querySelector("canvas")?.dispatchEvent(new Event("webglcontextlost"));
+    game.dispose();
+    vi.mocked(createCarMesh).mockClear();
+    frame = undefined;
+    game = new Game(document.body, new Net(), "local", "Test room", () => {});
+    await vi.waitFor(() => expect(frame).toBeDefined());
     const compiled = vi
       .mocked(createCarMesh)
       .mock.calls.filter(([id]) => id === "compile")
       .map(([, , variant]) => variant);
     expect(compiled).toEqual(expect.arrayContaining([...CAR_VARIANTS]));
+
+    // A second race reusing the same renderer skips rebuilding the 8-car template.
+    vi.mocked(createCarMesh).mockClear();
+    game.dispose();
+    frame = undefined;
+    game = new Game(document.body, new Net(), "local", "Test room", () => {});
+    await vi.waitFor(() => expect(frame).toBeDefined());
+    const recompiled = vi.mocked(createCarMesh).mock.calls.filter(([id]) => id === "compile");
+    expect(recompiled).toHaveLength(0);
   });
 
   it("stops waiting for the shader link once the race is left", async () => {
@@ -384,5 +415,85 @@ describe("races", () => {
     expect(carMesh.visible).toBe(true);
     expect(document.querySelector(".spectator-banner.visible")).toBeNull();
     expect(sent("respawn")).toBe(1);
+  });
+});
+
+describe("high-refresh frame pacing", () => {
+  it("engages 1:2 integer pacing on a juddering 120 Hz display before lowering pixel ratio", async () => {
+    game.dispose();
+    frame = undefined;
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    const added = vi.mocked(THREE.Scene.prototype.add).mock.calls.length;
+    game = new Game(document.body, new Net(), "local", "Test room", () => {});
+    carMesh = vi
+      .mocked(THREE.Scene.prototype.add)
+      .mock.calls.slice(added)
+      .flat()
+      .find((object) => object instanceof THREE.Group)! as THREE.Group;
+    await vi.waitFor(() => expect(frame).toBeDefined());
+    const renderer = linking.renderer!;
+    const initialSetRatioCalls = renderer.setPixelRatio.mock.calls.length;
+    const speedUpdates = vi.spyOn(Hud.prototype, "setSpeed");
+
+    throttle();
+    // Simulate a 120 Hz ProMotion panel bouncing between 8.33 ms and 16.67 ms for ~3 s.
+    for (let i = 0; now < 3000; i++) tick(i % 2 === 0 ? 1000 / 120 : 1000 / 60);
+
+    // Pacing engaged before any adaptive pixel-ratio step, so DPR stayed untouched.
+    expect(renderer.setPixelRatio.mock.calls.length).toBe(initialSetRatioCalls);
+
+    // Now drive steady 120 Hz rAF ticks: exactly half render, skipped ticks do zero HUD/WebGL work.
+    renderer.render.mockClear();
+    speedUpdates.mockClear();
+    const startPos = carMesh.position.clone();
+    const renderPerTick: boolean[] = [];
+    for (let i = 0; i < 12; i++) {
+      const before = renderer.render.mock.calls.length;
+      const beforeHud = speedUpdates.mock.calls.length;
+      tick(1000 / 120);
+      const rendered = renderer.render.mock.calls.length > before;
+      renderPerTick.push(rendered);
+      // Skipped ticks perform zero HUD work too.
+      expect(speedUpdates.mock.calls.length - beforeHud).toBe(rendered ? 1 : 0);
+      expect(frame).toBeDefined();
+    }
+    expect(renderPerTick.filter(Boolean)).toHaveLength(6);
+    expect(renderPerTick).toEqual(
+      renderPerTick[0]
+        ? [true, false, true, false, true, false, true, false, true, false, true, false]
+        : [false, true, false, true, false, true, false, true, false, true, false, true],
+    );
+    // Car still advances smoothly across skipped ticks.
+    expect(carMesh.position.distanceTo(startPos)).toBeGreaterThan(0);
+
+    // After visibility hide & restore, pacer resets phase cleanly and stays paced 1:2.
+    try {
+      Object.defineProperty(document, "hidden", { value: true, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      now += 2000;
+      Object.defineProperty(document, "hidden", { value: false, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      renderer.render.mockClear();
+      const afterRestore: boolean[] = [];
+      for (let i = 0; i < 4; i++) {
+        const before = renderer.render.mock.calls.length;
+        tick(1000 / 120);
+        afterRestore.push(renderer.render.mock.calls.length > before);
+      }
+      expect(afterRestore).toEqual([false, true, false, true]);
+    } finally {
+      Object.defineProperty(document, "hidden", { value: false, configurable: true });
+    }
+  });
+
+  it("never skips frames on a 60 Hz display even under slow frames", () => {
+    const renderer = linking.renderer!;
+    // Establish 60 Hz refresh rate (30 frames at 16.67 ms), then drop to 33.3 ms.
+    for (let i = 0; i < 30; i++) tick(1000 / 60);
+    for (let i = 0; now < 4000; i++) tick(1000 / 30);
+
+    renderer.render.mockClear();
+    for (let i = 0; i < 10; i++) tick(1000 / 60);
+    expect(renderer.render).toHaveBeenCalledTimes(10);
   });
 });

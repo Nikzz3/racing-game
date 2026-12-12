@@ -33,7 +33,6 @@ import { topSpeed } from "../game/physics";
 import { CHEAP_RENDER } from "../game/quality";
 import { TrackStage } from "./track-stage";
 import { buildReferenceLap, type ReferenceLap } from "../game/reference-lap";
-import { JEV_LAP } from "../game/jev-lap";
 import { asSteeringMode, DEFAULT_STEERING, STEERING_MODES, type SteeringMode } from "../game/touch";
 import { VOLUME_STEP, type SoundSettings } from "../game/sound-settings";
 import type { ConnectionState } from "../net";
@@ -271,8 +270,12 @@ export class Lobby {
   private reference: ReferenceLap | null | undefined;
   private images = new Map<Variant, string>();
   private previewsStarted = false;
+  private cancelPreviews: (() => boolean) | null = null;
   private readonly nameInput: HTMLInputElement;
   private readonly picker: HTMLSelectElement;
+  private readonly boardTrackMenuEl: HTMLElement;
+  private readonly boardTrackListEl: HTMLElement;
+  private readonly boardTrackSelectEl: HTMLElement;
   private readonly daily: DailyBanner;
   private screen: Screen = "garage";
   private setupTab: SetupTab = "race";
@@ -281,6 +284,17 @@ export class Lobby {
   private roomChoice: string | null = null;
   private stage: GarageStage | null = null;
   private trackStage: TrackStage | null = null;
+  private garagePrepared = false;
+  private hidden = false;
+  private boardMenuOpen = false;
+  private roomsDirty = false;
+  private leaderboardDirty = false;
+  private cancelIdleBoard: (() => void) | null = null;
+  private standingsDirty = false;
+  private dailyDirty = false;
+  private soundDirty = false;
+  private dailyBoard: DailyBoard | undefined;
+  private jevLapLoaded = false;
   private pointerStart: { x: number; y: number } | null = null;
   /** The Pacer picker only shows on Race Setup, so it repaints when that screen opens. */
   private pickerStale = false;
@@ -345,6 +359,9 @@ export class Lobby {
     parent.append(this.root);
     this.nameInput = this.find<HTMLInputElement>("#driver-name");
     this.picker = this.find<HTMLSelectElement>(".pacer-select");
+    this.boardTrackMenuEl = this.find(".board-track-menu");
+    this.boardTrackListEl = this.find(".board-track-list");
+    this.boardTrackSelectEl = this.find(".board-track-select");
     this.nameInput.value =
       loadSetting("racer-name") ?? `Racer${100 + Math.floor(Math.random() * 900)}`;
     this.standingsName = this.playerName;
@@ -384,11 +401,7 @@ export class Lobby {
     sound.subscribe(() => this.paintSound());
     // Every tap lands here, each touch pedal press in a race included.
     document.addEventListener("pointerdown", ({ target }) => {
-      if (
-        this.boardTrackMenuOpen() &&
-        target instanceof Node &&
-        !this.find(".board-track-menu").contains(target)
-      )
+      if (this.boardMenuOpen && target instanceof Node && !this.boardTrackMenuEl.contains(target))
         this.toggleBoardTrackMenu(false);
     });
     const stage = this.find(".track-stage");
@@ -417,16 +430,19 @@ export class Lobby {
     this.paintMedals();
     this.paintTrack();
     this.setRooms([]);
-    this.paintJevLap();
     this.renderBoard();
     this.setStartable(false);
     this.bindUpdates();
   }
-  /** The Jev Lap is bundled, so its button carries the lap time from the start. */
-  private paintJevLap(): void {
-    const button = this.find(".lb-jev-lap-btn");
-    if (JEV_LAP) button.textContent = `▶ Watch Jev Lap · ${formatMs(JEV_LAP.timeMs)}`;
-    else button.hidden = true;
+  /** Load the bundled Jev Lap metadata lazily when Race Setup opens. */
+  private loadJevLapLabel(): void {
+    if (this.jevLapLoaded) return;
+    this.jevLapLoaded = true;
+    void import("../game/jev-lap").then(({ JEV_LAP }) => {
+      const button = this.find(".lb-jev-lap-btn");
+      if (JEV_LAP) button.textContent = `▶ Watch Jev Lap · ${formatMs(JEV_LAP.timeMs)}`;
+      else button.hidden = true;
+    });
   }
   /** Hook the desktop update bridge (no-op in the browser build). */
   private bindUpdates(): void {
@@ -469,6 +485,11 @@ export class Lobby {
   }
   /** The Sound field follows the settings, which the race HUD and M key change too. */
   private paintSound(): void {
+    if (this.hidden) {
+      this.soundDirty = true;
+      return;
+    }
+    this.soundDirty = false;
     const { volume, muted } = this.sound;
     this.find<HTMLInputElement>(".sound-volume").value = String(volume);
     this.find(".sound-volume-value").textContent = `${volume}%`;
@@ -585,12 +606,10 @@ export class Lobby {
     this.boardTrack = track;
     this.paintBoard();
   }
-  private boardTrackMenuOpen(): boolean {
-    return !this.find(".board-track-list").hidden;
-  }
-  private toggleBoardTrackMenu(open = !this.boardTrackMenuOpen()): void {
-    this.find(".board-track-list").hidden = !open;
-    this.find(".board-track-select").setAttribute("aria-expanded", String(open));
+  private toggleBoardTrackMenu(open = !this.boardMenuOpen): void {
+    this.boardMenuOpen = open;
+    this.boardTrackListEl.hidden = !open;
+    this.boardTrackSelectEl.setAttribute("aria-expanded", String(open));
     if (open) this.find(`.board-track-opt[data-board-track="${this.boardTrack}"]`).focus();
   }
   /** Copy the Records browse filters into the race selection. */
@@ -604,7 +623,7 @@ export class Lobby {
   }
   /** Keyboard support for the Records track listbox. True when consumed. */
   private boardTrackMenu(event: KeyboardEvent, target: Element): boolean {
-    const open = this.boardTrackMenuOpen();
+    const open = this.boardMenuOpen;
     if (event.key === "Escape" && open) {
       this.toggleBoardTrackMenu(false);
       this.find(".board-track-select").focus();
@@ -710,7 +729,13 @@ export class Lobby {
   }
   private setScreen(screen: Screen): void {
     this.screen = screen;
-    if (screen === "settings" && this.pickerStale) this.paintPicker();
+    if (screen === "settings") {
+      if (this.pickerStale) this.paintPicker();
+      this.loadJevLapLabel();
+    }
+    if (screen === "track" && this.garagePrepared && !this.hidden) {
+      this.ensureTrackStage();
+    }
     this.stage?.setScreen(screen);
     this.trackStage?.setActive(screen === "track");
     this.find(".lobby-deck").dataset.screen = screen;
@@ -751,7 +776,35 @@ export class Lobby {
     ))
       button.disabled = !startable;
   }
+  private ensureGarageStage(): GarageStage | null {
+    if (CHEAP_RENDER || this.hidden) return this.stage;
+    if (!this.stage) {
+      try {
+        this.stage = new GarageStage(this.find(".live-car-stage"), this.find(".car-stage"));
+        this.stage.setActive(true);
+        this.stage.setScreen(this.screen);
+        this.stage.setVariant(this.browsed);
+      } catch {
+        // The still previews also work when a second WebGL context is unavailable.
+      }
+    }
+    return this.stage;
+  }
+  private ensureTrackStage(): TrackStage | null {
+    if (CHEAP_RENDER || this.hidden || !this.garagePrepared) return this.trackStage;
+    if (!this.trackStage) {
+      try {
+        this.trackStage = new TrackStage(this.find(".live-track-stage"));
+        this.trackStage.setTrack(this.track);
+        this.trackStage.setActive(this.screen === "track");
+      } catch {
+        // Exact circuit outlines remain available without WebGL.
+      }
+    }
+    return this.trackStage;
+  }
   prepareGarage(): boolean {
+    this.garagePrepared = true;
     if (CHEAP_RENDER) {
       // The e2e build skips the lobby's three WebGL contexts: the car thumbnails,
       // the garage stage, and the circuit stage. Under software WebGL they cost
@@ -764,24 +817,8 @@ export class Lobby {
       this.paintHero();
       return true;
     }
-    const shown = this.root.style.display !== "none";
-    if (!this.stage) {
-      try {
-        this.stage = new GarageStage(this.find(".live-car-stage"), this.find(".car-stage"));
-        this.stage.setActive(shown);
-        this.stage.setScreen(this.screen);
-      } catch {
-        // The still previews also work when a second WebGL context is unavailable.
-      }
-    }
-    if (!this.trackStage) {
-      try {
-        this.trackStage = new TrackStage(this.find(".live-track-stage"));
-        this.trackStage.setActive(shown && this.screen === "track");
-      } catch {
-        // Exact circuit outlines remain available without WebGL.
-      }
-    }
+    this.ensureGarageStage();
+    if (this.screen === "track") this.ensureTrackStage();
     this.find(".showroom-loading").hidden = true;
     this.paintTrack();
     this.paintHero();
@@ -790,20 +827,29 @@ export class Lobby {
   /** The preview context uploads all eight models. Keep it off the GPU during
    * the flyover and, for Drive now, until the driver first visits the Garage. */
   paintGarageThumbnails(): void {
-    if (CHEAP_RENDER || this.previewsStarted || this.root.style.display === "none") return;
+    if (CHEAP_RENDER || this.previewsStarted || this.hidden) return;
+    const pending = [
+      this.browsed,
+      ...CAR_VARIANTS.filter((variant) => variant !== this.browsed),
+    ].filter((variant) => !this.images.has(variant));
+    if (pending.length === 0) {
+      this.previewsStarted = true;
+      return;
+    }
     this.previewsStarted = true;
     // The strip and Race Setup reuse the same previews. Render one
     // car per idle callback, browsed car first, after the garage's first frame.
     // Without the live garage they are the carousel and render right away.
-    const browsed = this.browsed;
-    renderVariantThumbnails(
-      [browsed, ...CAR_VARIANTS.filter((variant) => variant !== browsed)],
+    const cancel = renderVariantThumbnails(
+      pending,
       (variant, url) => this.paintThumbnail(variant, url),
       this.stage ? whenIdle : (task) => task(),
+      this.stage ? { width: 320, height: 186 } : undefined,
     );
+    this.cancelPreviews = typeof cancel === "function" ? cancel : null;
     // Bake the AI Record before the player reaches the Race Setup picker.
     whenIdle(() => {
-      if (this.aiEligible()) this.getReferenceLap();
+      if (!this.hidden && this.aiEligible()) this.getReferenceLap();
     });
   }
   private paintThumbnail(variant: Variant, url: string): void {
@@ -856,6 +902,14 @@ export class Lobby {
   }
   setRooms(rooms: RoomInfo[]): void {
     this.rooms = rooms;
+    if (this.hidden) {
+      this.roomsDirty = true;
+      return;
+    }
+    this.paintRooms();
+  }
+  private paintRooms(): void {
+    const rooms = this.rooms;
     this.find(".room-total").textContent = rooms.length
       ? `${rooms.length} open ${rooms.length === 1 ? "room" : "rooms"}`
       : "No open rooms";
@@ -912,12 +966,21 @@ export class Lobby {
   }
   /** Today's Daily Board; undefined from servers that predate it hides the banner. */
   setDaily(board: DailyBoard | undefined): void {
+    this.dailyBoard = board;
+    if (this.hidden) {
+      this.dailyDirty = true;
+      return;
+    }
     this.daily.setBoard(board);
   }
   /** The driver name's Standings on every board: Medals, car unlocks and the Rival. */
   setStandings(standings: Standing[]): void {
     this.standingsList = standings;
     this.medal = bestMedal(standings);
+    if (this.hidden) {
+      this.standingsDirty = true;
+      return;
+    }
     this.paintLocks();
     this.paintMedals();
     this.renderBoard();
@@ -956,7 +1019,28 @@ export class Lobby {
   }
   setLeaderboard(entries: LeaderboardEntry[]): void {
     this.entries = entries;
+    if (this.hidden) {
+      this.leaderboardDirty = true;
+      this.scheduleIdleBoardFlush();
+      return;
+    }
     this.renderBoard();
+  }
+  private scheduleIdleBoardFlush(): void {
+    if (this.cancelIdleBoard !== null) return;
+    const flush = () => {
+      this.cancelIdleBoard = null;
+      if (!this.leaderboardDirty) return;
+      this.leaderboardDirty = false;
+      this.renderBoard();
+    };
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(flush, { timeout: 500 });
+      this.cancelIdleBoard = () => cancelIdleCallback(id);
+    } else {
+      const id = setTimeout(flush, 250);
+      this.cancelIdleBoard = () => clearTimeout(id);
+    }
   }
   getReferenceLap(): ReferenceLap | null {
     if (this.reference === undefined) this.reference = buildReferenceLap(policy);
@@ -1101,18 +1185,59 @@ export class Lobby {
         : null;
     }
   }
+  private flushDirty(): void {
+    this.cancelIdleBoard?.();
+    this.cancelIdleBoard = null;
+    if (this.roomsDirty) {
+      this.roomsDirty = false;
+      this.paintRooms();
+    }
+    const needBoard = this.leaderboardDirty || this.standingsDirty;
+    if (this.standingsDirty) {
+      this.standingsDirty = false;
+      this.paintLocks();
+      this.paintMedals();
+    }
+    if (needBoard) {
+      this.leaderboardDirty = false;
+      this.renderBoard();
+    }
+    if (this.dailyDirty) {
+      this.dailyDirty = false;
+      this.daily.setBoard(this.dailyBoard);
+    }
+    if (this.soundDirty) {
+      this.paintSound();
+    }
+  }
   show(): void {
     // Joining a room passes through here while the lobby is still up. Skip the
     // full garage redraw that the race would cover right away.
-    if (this.root.style.display !== "none") return;
+    if (!this.hidden) return;
+    this.hidden = false;
     this.root.style.display = "";
-    this.stage?.setActive(true);
-    this.trackStage?.setActive(this.screen === "track");
+    this.flushDirty();
+    if (this.garagePrepared) {
+      this.ensureGarageStage();
+      if (this.screen === "track") this.ensureTrackStage();
+    }
     this.paintGarageThumbnails();
   }
   hide(): void {
+    this.hidden = true;
     this.root.style.display = "none";
-    this.stage?.setActive(false);
-    this.trackStage?.release();
+    if (this.boardMenuOpen) this.toggleBoardTrackMenu(false);
+    if (this.cancelPreviews?.()) {
+      this.previewsStarted = false;
+    }
+    this.cancelPreviews = null;
+    if (this.stage) {
+      this.stage.dispose();
+      this.stage = null;
+    }
+    if (this.trackStage) {
+      this.trackStage.dispose();
+      this.trackStage = null;
+    }
   }
 }

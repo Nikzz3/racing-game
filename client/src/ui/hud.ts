@@ -73,34 +73,101 @@ const DIAL_TICKS = Array.from(
 /** A speaker that loses its sound waves for a cross while muted (CSS swaps them on aria-pressed). */
 const MUTE_BUTTON = `<button class="hud-mute" aria-pressed="false" aria-label="Mute" title="Mute (M)"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor"/><path class="hud-mute-waves" d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9"/><path class="hud-mute-cross" d="M10.5 6l4 4M14.5 6l-4 4"/></svg></button>`;
 
+/** A cached circuit-map marker and its last written whole-unit coordinates. */
+interface MapDot {
+  el: HTMLElement;
+  x: number;
+  z: number;
+}
+
 /**
  * Places a circuit-map marker, in whole circuit units (a third of a pixel on the
- * full-size map). The marker is its own compositor layer and CSS turns the two
- * custom properties into a translate(), so moving it never repaints the map;
- * unchanged positions skip the write entirely.
+ * full-size map). Comparing cached integer coordinates avoids style lookups and
+ * writes entirely whenever the rounded position has not changed.
  */
-function placeMapDot(dot: HTMLElement, x: number, z: number): void {
-  const mx = String(Math.round(x)),
-    mz = String(Math.round(z));
-  if (dot.style.getPropertyValue("--x") !== mx) dot.style.setProperty("--x", mx);
-  if (dot.style.getPropertyValue("--z") !== mz) dot.style.setProperty("--z", mz);
+function placeMapDot(dot: MapDot, x: number, z: number): void {
+  const mx = Math.round(x),
+    mz = Math.round(z);
+  if (mx !== dot.x) {
+    dot.x = mx;
+    dot.el.style.setProperty("--x", String(mx));
+  }
+  if (mz !== dot.z) {
+    dot.z = mz;
+    dot.el.style.setProperty("--z", String(mz));
+  }
+}
+
+function setText(element: HTMLElement, value: string): void {
+  if (element.textContent !== value) element.textContent = value;
 }
 
 export class Hud {
   private readonly root = document.createElement("div");
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
-  private readonly fields = new Map<string, HTMLElement>();
+  private readonly lapEl: HTMLElement;
+  private readonly cpEl: HTMLElement;
+  private readonly checkpointBarFillEl: HTMLElement;
+  private readonly curLapEl: HTMLElement;
+  private readonly lastLapEl: HTMLElement;
+  private readonly bestLapEl: HTMLElement;
+  private readonly standingsEl: HTMLElement;
+  private readonly standingsBodyEl: HTMLElement;
+  private readonly raceStandingsEl: HTMLElement;
+  private readonly raceStandingsTitleEl: HTMLElement;
+  private readonly raceStandingsBodyEl: HTMLElement;
+  private readonly racePositionEl: HTMLElement;
+  private readonly raceCountdownEl: HTMLElement;
+  private readonly raceResultsEl: HTMLElement;
+  private readonly raceResultsTitleEl: HTMLElement;
+  private readonly raceResultsListEl: HTMLElement;
+  private readonly raceResultsReturnEl: HTMLElement;
+  private readonly speedValueEl: HTMLElement;
+  private readonly speedDialFillEl: SVGPathElement;
+  private readonly startRaceBtn: HTMLElement;
+  private readonly startKnockoutBtn: HTMLElement;
+  private readonly respawnBtn: HTMLButtonElement | null;
+  private readonly muteBtn: HTMLButtonElement | null;
+  private readonly offtrackWarnEl: HTMLElement;
+  private readonly cpMissWarnEl: HTMLElement;
+  private readonly cpMissSpanEl: HTMLElement;
+  private readonly spectatorBannerEl: HTMLElement;
+  private readonly spectatorTargetEl: HTMLElement;
+  private readonly pacerChipEl: HTMLElement;
+  private readonly pacerChipNameEl: HTMLElement;
+  private readonly pacerChipDismissBtn: HTMLButtonElement;
+  private readonly medalChipEl: HTMLElement;
+  private readonly medalBadgeEl: HTMLElement;
+  private readonly medalLabelEl: HTMLElement;
+  private readonly medalTimeEl: HTMLElement;
+  private readonly medalAwardSlotEl: HTMLElement;
+  private readonly toastsEl: HTMLElement;
+  private readonly mapDriverDot: MapDot | null;
+  private readonly mapRemotesEl: HTMLElement | null;
   private standings = "";
   private race: RaceState | null = null;
   private raceRows = "";
   private resultRows = "";
   /** While the driver is an entrant, the lap of the race they are on, over the session's lap count. */
   private raceLap: string | null = null;
-  private dial = "";
+  private lastKmh = 0;
+  private dial = "0 100";
   private lapShown: number | null = null;
   private checkpointFill = "";
+  private offTrack = false;
+  private driverShown = true;
+  private respawnEnabled = true;
+  private muted: boolean | null = null;
+  private spectating: string | null = null;
+  private lastCountdown: string | null = null;
+  private lastReturnSec = -1;
+  private lastProgressLaps = -1;
+  private lastProgressCp = -1;
+  private lastProgressLastMs: number | null | undefined;
+  private lastProgressBestMs: number | null | undefined;
   private penaltyTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly remoteDots = new Map<string, HTMLElement>();
+  private readonly remoteDots = new Map<string, MapDot>();
+  private readonly seenRemotes = new Set<string>();
   private medalKey = "";
   private rivalPrompt: {
     element: HTMLElement;
@@ -122,7 +189,7 @@ export class Hud {
     <div class="hud-panel hud-timer"><div class="hud-timer-label">LAP TIME</div><div class="hud-cur-lap">--:--.---</div><div class="hud-lap-small"><span>LAST <b class="hud-last">--:--.---</b></span><span>BEST <b class="hud-best">--:--.---</b></span></div></div>
     <div class="hud-panel hud-standings"><h3>BEST LAPS</h3><table><tbody></tbody></table></div>
     <div class="hud-panel race-standings" hidden><h3>RACE</h3><table><tbody></tbody></table></div>
-    <div class="hud-panel hud-speed"><svg class="speed-dial" viewBox="0 0 200 200" aria-hidden="true"><g class="speed-dial-ticks">${DIAL_TICKS}</g><path class="speed-dial-track" d="${DIAL_ARC}"/><path class="speed-dial-fill" d="${DIAL_ARC}" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
+    <div class="hud-panel hud-speed"><svg class="speed-dial speed-dial-bg" viewBox="0 0 200 200" aria-hidden="true"><g class="speed-dial-ticks">${DIAL_TICKS}</g><path class="speed-dial-track" d="${DIAL_ARC}"/></svg><svg class="speed-dial speed-dial-fg" viewBox="0 0 200 200" aria-hidden="true"><path class="speed-dial-fill" d="${DIAL_ARC}" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
     ${track ? `<div class="hud-map"><div class="hud-map-plot"><svg viewBox="-265 -250 530 500" aria-label="Circuit map"><path class="hud-map-shadow" d="${trackPath(track)}"/><path d="${trackPath(track)}"/></svg><div class="hud-map-remotes"></div><i class="hud-map-dot hud-map-driver"></i></div><span>${escapeHtml(track.name.replace(" Circuit", ""))}</span></div>` : ""}
     <div class="hud-actions"><button class="hud-leave">Leave race</button>${onRespawn ? '<button class="hud-respawn">Respawn</button>' : ""}<button class="hud-start-race">Start race</button><button class="hud-start-knockout">Start knockout</button>${onToggleMute ? MUTE_BUTTON : ""}</div>
     <div class="offtrack-warn">OFF TRACK</div><div class="cp-miss-warn">CHECKPOINT MISSED<span>${penaltyText(CHECKPOINT_PENALTY_MS)}</span></div>
@@ -134,108 +201,165 @@ export class Hud {
       <div class="toasts" role="status" aria-live="polite"></div>
     </div>`;
     parent.append(this.root);
-    this.el(".hud-leave").onclick = onLeave;
-    if (onRespawn) this.el(".hud-respawn").onclick = onRespawn;
-    if (onToggleMute) this.el(".hud-mute").onclick = onToggleMute;
+    const find = <T extends Element = HTMLElement>(selector: string): T =>
+      this.root.querySelector<T>(selector)!;
+    this.lapEl = find(".hud-lap");
+    this.cpEl = find(".hud-cp");
+    this.checkpointBarFillEl = find(".hud-checkpoint-bar i");
+    this.curLapEl = find(".hud-cur-lap");
+    this.lastLapEl = find(".hud-last");
+    this.bestLapEl = find(".hud-best");
+    this.standingsEl = find(".hud-standings");
+    this.standingsBodyEl = find(".hud-standings tbody");
+    this.raceStandingsEl = find(".race-standings");
+    this.raceStandingsTitleEl = find(".race-standings h3");
+    this.raceStandingsBodyEl = find(".race-standings tbody");
+    this.racePositionEl = find(".race-position");
+    this.raceCountdownEl = find(".race-countdown");
+    this.raceResultsEl = find(".race-results");
+    this.raceResultsTitleEl = find(".race-results h2");
+    this.raceResultsListEl = find(".race-results-list");
+    this.raceResultsReturnEl = find(".race-results-return");
+    this.speedValueEl = find(".speed-value");
+    this.speedDialFillEl = find<SVGPathElement>(".speed-dial-fill");
+    this.startRaceBtn = find(".hud-start-race");
+    this.startKnockoutBtn = find(".hud-start-knockout");
+    this.respawnBtn = this.root.querySelector<HTMLButtonElement>(".hud-respawn");
+    this.muteBtn = this.root.querySelector<HTMLButtonElement>(".hud-mute");
+    this.offtrackWarnEl = find(".offtrack-warn");
+    this.cpMissWarnEl = find(".cp-miss-warn");
+    this.cpMissSpanEl = find(".cp-miss-warn span");
+    this.spectatorBannerEl = find(".spectator-banner");
+    this.spectatorTargetEl = find(".spectator-target");
+    this.pacerChipEl = find(".pacer-chip");
+    this.pacerChipNameEl = find(".pacer-chip-name");
+    this.pacerChipDismissBtn = find<HTMLButtonElement>(".pacer-chip-dismiss");
+    this.medalChipEl = find(".hud-medal");
+    this.medalBadgeEl = find(".hud-medal-badge");
+    this.medalLabelEl = find(".hud-medal-label");
+    this.medalTimeEl = find(".hud-medal-time");
+    this.medalAwardSlotEl = find(".medal-award-slot");
+    this.toastsEl = find(".toasts");
+    const driverEl = this.root.querySelector<HTMLElement>(".hud-map-driver");
+    this.mapDriverDot = driverEl ? { el: driverEl, x: Number.NaN, z: Number.NaN } : null;
+    this.mapRemotesEl = this.root.querySelector<HTMLElement>(".hud-map-remotes");
+    find<HTMLButtonElement>(".hud-leave").onclick = onLeave;
+    if (this.respawnBtn && onRespawn) this.respawnBtn.onclick = onRespawn;
+    if (this.muteBtn && onToggleMute) this.muteBtn.onclick = onToggleMute;
     if (race) {
-      this.el(".hud-start-race").onclick = () => race.start("race");
-      this.el(".hud-start-knockout").onclick = () => race.start("knockout");
-      this.el(".spectator-prev").onclick = () => race.cycle(-1);
-      this.el(".spectator-next").onclick = () => race.cycle(1);
+      this.startRaceBtn.onclick = () => race.start("race");
+      this.startKnockoutBtn.onclick = () => race.start("knockout");
+      find<HTMLButtonElement>(".spectator-prev").onclick = () => race.cycle(-1);
+      find<HTMLButtonElement>(".spectator-next").onclick = () => race.cycle(1);
     }
-    if (track) placeMapDot(this.el(".hud-map-driver"), track.samples[0].x, track.samples[0].z);
-  }
-  private el(selector: string): HTMLElement {
-    let element = this.fields.get(selector);
-    if (!element) {
-      element = this.root.querySelector<HTMLElement>(selector)!;
-      this.fields.set(selector, element);
-    }
-    return element;
-  }
-  private text(selector: string, value: string): void {
-    const element = this.el(selector);
-    if (element.textContent !== value) element.textContent = value;
+    if (track && this.mapDriverDot)
+      placeMapDot(this.mapDriverDot, track.samples[0].x, track.samples[0].z);
   }
   setSpeed(speed: number): void {
     const kmh = displayKmh(speed);
-    this.text(".speed-value", String(kmh));
+    if (kmh === this.lastKmh) return;
+    this.lastKmh = kmh;
+    this.speedValueEl.textContent = String(kmh);
     const dial = `${Math.min(100, (kmh / DIAL_MAX_KMH) * 100)} 100`;
     if (dial === this.dial) return;
     this.dial = dial;
-    this.el(".speed-dial-fill").style.strokeDasharray = dial;
+    this.speedDialFillEl.style.strokeDasharray = dial;
   }
   setPosition(x: number, z: number): void {
-    const dot = this.el(".hud-map-driver");
-    if (dot) placeMapDot(dot, x, z);
+    if (this.mapDriverDot) placeMapDot(this.mapDriverDot, x, z);
   }
   /** The local driver's circuit-map marker; a Spectator has no car to mark. */
   setDriverShown(shown: boolean): void {
-    const dot = this.el(".hud-map-driver");
-    if (dot && dot.hidden === shown) dot.hidden = !shown;
+    if (shown === this.driverShown) return;
+    this.driverShown = shown;
+    if (this.mapDriverDot) this.mapDriverDot.el.hidden = !shown;
   }
   /** Mirror the other drivers in the room, and a race's grid Pacers, onto the circuit map. */
   setRemotePositions(positions: readonly MapCar[], pacers: readonly MapCar[] = []): void {
-    const group = this.el(".hud-map-remotes");
+    const group = this.mapRemotesEl;
     if (!group) return;
-    const seen = new Set<string>();
-    for (const [list, className] of [
-      [positions, "hud-map-dot hud-map-remote"],
-      [pacers, "hud-map-dot hud-map-remote hud-map-pacer"],
-    ] as const) {
-      for (const { id, x, z } of list) {
-        seen.add(id);
-        let dot = this.remoteDots.get(id);
-        if (!dot) {
-          dot = document.createElement("i");
-          dot.className = className;
-          this.remoteDots.set(id, dot);
-          group.append(dot);
-        }
-        placeMapDot(dot, x, z);
-      }
-    }
+    if (positions.length === 0 && pacers.length === 0 && this.remoteDots.size === 0) return;
+    this.seenRemotes.clear();
+    this.placeRemoteList(group, positions, "hud-map-dot hud-map-remote");
+    this.placeRemoteList(group, pacers, "hud-map-dot hud-map-remote hud-map-pacer");
     for (const [id, dot] of this.remoteDots) {
-      if (seen.has(id)) continue;
-      dot.remove();
+      if (this.seenRemotes.has(id)) continue;
+      dot.el.remove();
       this.remoteDots.delete(id);
+    }
+  }
+  private placeRemoteList(group: HTMLElement, list: readonly MapCar[], className: string): void {
+    for (let i = 0; i < list.length; i++) {
+      const { id, x, z } = list[i];
+      this.seenRemotes.add(id);
+      let dot = this.remoteDots.get(id);
+      if (!dot) {
+        const el = document.createElement("i");
+        el.className = className;
+        dot = { el, x: Number.NaN, z: Number.NaN };
+        this.remoteDots.set(id, dot);
+        group.append(el);
+      }
+      placeMapDot(dot, x, z);
     }
   }
   setCurrentLap(time: number | null): void {
     const shown = this.lapShown;
+    if (time === null && shown === null) return;
     // A reset (respawn, new lap) or a cleared clock shows at once; ticking waits a step.
     if (time !== null && shown !== null && time >= shown && time - shown < LAP_TIMER_STEP_MS)
       return;
     this.lapShown = time;
-    this.text(".hud-cur-lap", formatMs(time));
+    setText(this.curLapEl, formatMs(time));
   }
   /** Shows whether sound is muted on the Mute toggle, when the HUD has one. */
   setMuted(muted: boolean): void {
-    this.root.querySelector(".hud-mute")?.setAttribute("aria-pressed", String(muted));
+    if (muted === this.muted) return;
+    this.muted = muted;
+    this.muteBtn?.setAttribute("aria-pressed", String(muted));
   }
   setOffTrack(off: boolean): void {
-    this.el(".offtrack-warn").classList.toggle("visible", off);
+    if (off === this.offTrack) return;
+    this.offTrack = off;
+    this.offtrackWarnEl.classList.toggle("visible", off);
   }
   /** Briefly flags Checkpoint Penalties the lap just collected. */
   flashCheckpointPenalty(penaltyMs: number): void {
-    this.text(".cp-miss-warn span", penaltyText(penaltyMs));
-    const warning = this.el(".cp-miss-warn");
-    warning.classList.add("visible");
+    setText(this.cpMissSpanEl, penaltyText(penaltyMs));
+    this.cpMissWarnEl.classList.add("visible");
     clearTimeout(this.penaltyTimer);
-    this.penaltyTimer = setTimeout(() => warning.classList.remove("visible"), PENALTY_FLASH_MS);
+    this.penaltyTimer = setTimeout(
+      () => this.cpMissWarnEl.classList.remove("visible"),
+      PENALTY_FLASH_MS,
+    );
   }
   setMyProgress(player: PlayerSnapshot): void {
-    this.text(".hud-lap", this.raceLap ?? `LAP ${player.laps}`);
-    this.text(".hud-cp", `CP ${player.nextCheckpoint}/${this.checkpointCount}`);
-    // Scaling, not resizing, keeps the fill's 0.3s ease on the compositor
-    // instead of forcing a layout on every frame of each checkpoint's animation.
-    const fill = `scaleX(${Math.min(1, player.nextCheckpoint / this.checkpointCount)})`;
-    if (fill !== this.checkpointFill) {
-      this.checkpointFill = fill;
-      this.el(".hud-checkpoint-bar i").style.transform = fill;
+    if (this.raceLap !== null) {
+      setText(this.lapEl, this.raceLap);
+      this.lastProgressLaps = -1;
+    } else if (player.laps !== this.lastProgressLaps) {
+      this.lastProgressLaps = player.laps;
+      setText(this.lapEl, `LAP ${player.laps}`);
     }
-    this.text(".hud-last", formatMs(player.lastLapMs));
-    this.text(".hud-best", formatMs(player.bestLapMs));
+    if (player.nextCheckpoint !== this.lastProgressCp) {
+      this.lastProgressCp = player.nextCheckpoint;
+      setText(this.cpEl, `CP ${player.nextCheckpoint}/${this.checkpointCount}`);
+      // Scaling, not resizing, keeps the fill's 0.3s ease on the compositor
+      // instead of forcing a layout on every frame of each checkpoint's animation.
+      const fill = `scaleX(${Math.min(1, player.nextCheckpoint / this.checkpointCount)})`;
+      if (fill !== this.checkpointFill) {
+        this.checkpointFill = fill;
+        this.checkpointBarFillEl.style.transform = fill;
+      }
+    }
+    if (player.lastLapMs !== this.lastProgressLastMs) {
+      this.lastProgressLastMs = player.lastLapMs;
+      setText(this.lastLapEl, formatMs(player.lastLapMs));
+    }
+    if (player.bestLapMs !== this.lastProgressBestMs) {
+      this.lastProgressBestMs = player.bestLapMs;
+      setText(this.bestLapEl, formatMs(player.bestLapMs));
+    }
   }
   setStandings(players: PlayerSnapshot[], id: string): void {
     const sorted = [...players].sort(
@@ -250,32 +374,40 @@ export class Hud {
       .join("");
     if (markup === this.standings) return;
     this.standings = markup;
-    this.el(".hud-standings tbody").innerHTML = markup;
+    this.standingsBodyEl.innerHTML = markup;
   }
   /** Show the Room's race as the driver `myId` sees it; null returns the HUD to free driving. */
   setRace(race: RaceState | null, myId: string): void {
     this.race = race;
+    if (race?.phase !== "results") this.lastReturnSec = -1;
     const startable = !race || race.phase === "results";
-    this.el(".hud-start-race").hidden = !startable;
-    this.el(".hud-start-knockout").hidden = !startable;
-    this.el(".hud-standings").hidden = race !== null;
+    if (this.startRaceBtn.hidden !== !startable) this.startRaceBtn.hidden = !startable;
+    if (this.startKnockoutBtn.hidden !== !startable) this.startKnockoutBtn.hidden = !startable;
+    const hideStandings = race !== null;
+    if (this.standingsEl.hidden !== hideStandings) this.standingsEl.hidden = hideStandings;
     // The results screen shows the same order, final.
-    this.el(".race-standings").hidden = race === null || race.phase === "results";
-    this.el(".race-results").classList.toggle("visible", race?.phase === "results");
+    const hideRaceStandings = race === null || race.phase === "results";
+    if (this.raceStandingsEl.hidden !== hideRaceStandings)
+      this.raceStandingsEl.hidden = hideRaceStandings;
+    this.raceResultsEl.classList.toggle("visible", race?.phase === "results");
     const index = race ? race.entrants.findIndex((e) => e.id === myId) : -1;
     const me = race && index >= 0 ? race.entrants[index] : null;
     const position =
       race && me?.status === "racing" ? `P${index + 1}/${race.entrants.length}` : null;
-    this.el(".race-position").hidden = position === null;
-    if (position) this.text(".race-position", position);
+    if (this.racePositionEl.hidden !== (position === null))
+      this.racePositionEl.hidden = position === null;
+    if (position) setText(this.racePositionEl, position);
     this.raceLap = race && me ? `LAP ${Math.min(me.laps + 1, race.laps)}/${race.laps}` : null;
-    if (this.raceLap) this.text(".hud-lap", this.raceLap);
+    if (this.raceLap) {
+      this.lastProgressLaps = -1;
+      setText(this.lapEl, this.raceLap);
+    }
     if (race) this.setClassification(race, myId);
   }
   /** The race's order: live standings, and the results screen once it is over. */
   private setClassification(race: RaceState, myId: string): void {
     const title = race.format === "knockout" ? "KNOCKOUT" : "RACE";
-    this.text(".race-standings h3", title);
+    setText(this.raceStandingsTitleEl, title);
     const rows = race.entrants
       .map(
         (e, i) =>
@@ -284,10 +416,10 @@ export class Hud {
       .join("");
     if (rows !== this.raceRows) {
       this.raceRows = rows;
-      this.el(".race-standings tbody").innerHTML = rows;
+      this.raceStandingsBodyEl.innerHTML = rows;
     }
     if (race.phase !== "results") return;
-    this.text(".race-results h2", `${title} RESULTS`);
+    setText(this.raceResultsTitleEl, `${title} RESULTS`);
     const results = race.entrants
       .map(
         (e, i) =>
@@ -296,66 +428,80 @@ export class Hud {
       .join("");
     if (results !== this.resultRows) {
       this.resultRows = results;
-      this.el(".race-results-list").innerHTML = results;
+      this.raceResultsListEl.innerHTML = results;
     }
   }
   /** Per frame: the countdown to GO, and the results screen's wait for free driving, at server time `serverNow`. */
   setRaceClock(serverNow: number): void {
-    const label = countdownLabel(this.race, serverNow);
-    this.el(".race-countdown").classList.toggle("visible", label !== null);
-    if (label !== null) this.text(".race-countdown", label);
-    const deadline = this.race?.phase === "results" ? this.race.deadlineT : undefined;
-    if (deadline !== undefined)
-      this.text(
-        ".race-results-return",
-        `Free driving in ${Math.max(0, Math.ceil((deadline - serverNow) / 1000))}s`,
-      );
+    const race = this.race;
+    if (!race) {
+      if (this.lastCountdown !== null) {
+        this.lastCountdown = null;
+        this.raceCountdownEl.classList.remove("visible");
+      }
+      return;
+    }
+    const label = countdownLabel(race, serverNow);
+    if (label !== this.lastCountdown) {
+      this.lastCountdown = label;
+      this.raceCountdownEl.classList.toggle("visible", label !== null);
+      if (label !== null) this.raceCountdownEl.textContent = label;
+    }
+    if (race.phase === "results" && race.deadlineT !== undefined) {
+      const sec = Math.max(0, Math.ceil((race.deadlineT - serverNow) / 1000));
+      if (sec !== this.lastReturnSec) {
+        this.lastReturnSec = sec;
+        this.raceResultsReturnEl.textContent = `Free driving in ${sec}s`;
+      }
+    }
   }
   /** The Spectator banner, naming the car being watched; null hides it. */
   setSpectating(target: string | null): void {
-    this.el(".spectator-banner").classList.toggle("visible", target !== null);
-    if (target !== null) this.text(".spectator-target", target);
+    if (target === this.spectating) return;
+    this.spectating = target;
+    this.spectatorBannerEl.classList.toggle("visible", target !== null);
+    if (target !== null) this.spectatorTargetEl.textContent = target;
   }
   /** Respawn is off while the car waits on the grid for GO, and for a Spectator. */
   setRespawnEnabled(enabled: boolean): void {
-    const button = this.el(".hud-respawn") as HTMLButtonElement | null;
-    if (button && button.disabled === enabled) button.disabled = !enabled;
+    if (enabled === this.respawnEnabled) return;
+    this.respawnEnabled = enabled;
+    if (this.respawnBtn) this.respawnBtn.disabled = !enabled;
   }
   showPacerChip(onDismiss: () => void, name = ""): void {
-    this.el(".pacer-chip-dismiss").onclick = onDismiss;
-    this.text(".pacer-chip-name", name);
-    this.el(".pacer-chip").classList.add("visible");
+    this.pacerChipDismissBtn.onclick = onDismiss;
+    setText(this.pacerChipNameEl, name);
+    this.pacerChipEl.classList.add("visible");
   }
   hidePacerChip(): void {
-    this.el(".pacer-chip").classList.remove("visible");
+    this.pacerChipEl.classList.remove("visible");
   }
   /** The Medal this board's persisted best earned (or an empty slot) and the next target. */
   setMedal(times: MedalTimes | null, bestMs: number | null): void {
-    const chip = this.el(".hud-medal");
-    chip.hidden = times === null;
+    if (this.medalChipEl.hidden !== (times === null)) this.medalChipEl.hidden = times === null;
     if (!times) return;
     const earned = medalFor(times, bestMs),
       next = nextMedal(times, bestMs);
     const key = `${earned}:${next}:${next ? times[next] : bestMs}`;
     if (key === this.medalKey) return;
     this.medalKey = key;
-    chip.dataset.medal = earned ?? "none";
-    chip.dataset.next = next ?? "none";
-    this.el(".hud-medal-badge").innerHTML = earned
+    this.medalChipEl.dataset.medal = earned ?? "none";
+    this.medalChipEl.dataset.next = next ?? "none";
+    this.medalBadgeEl.innerHTML = earned
       ? medalBadge(earned)
       : next
         ? medalBadge(next, "", { empty: true })
         : "";
-    this.text(
-      ".hud-medal-label",
+    setText(
+      this.medalLabelEl,
       next ? `NEXT · ${MEDAL_LABELS[next].toUpperCase()}` : "AUTHOR EARNED",
     );
-    this.text(".hud-medal-time", formatMs(next ? times[next] : bestMs));
+    setText(this.medalTimeEl, formatMs(next ? times[next] : bestMs));
   }
   /** Celebrate a better Medal; a later award replaces this one. */
   awardMedal(medal: Medal, lapMs: number, unlocked: readonly Variant[]): void {
     const award = medalAward(medal, lapMs, unlocked);
-    this.el(".medal-award-slot").replaceChildren(award);
+    this.medalAwardSlotEl.replaceChildren(award);
     this.later(AWARD_MS, () => award.remove());
   }
   /** Offer the next Rival as the Pacer until it times out, is replaced or is accepted. */
@@ -369,7 +515,7 @@ export class Hud {
       onRace();
     };
     element.querySelector("button")!.onclick = race;
-    this.el(".toasts").append(element);
+    this.toastsEl.append(element);
     this.rivalPrompt = {
       element,
       race,
@@ -391,7 +537,7 @@ export class Hud {
     const item = document.createElement("div");
     item.className = record ? "toast record" : "toast";
     item.textContent = message;
-    this.el(".toasts").append(item);
+    this.toastsEl.append(item);
     this.later(3800, () => item.remove());
   }
   private later(ms: number, task: () => void): ReturnType<typeof setTimeout> {

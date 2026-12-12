@@ -11,7 +11,7 @@ import {
   steeringGrip,
   type TrackSample,
 } from "@racing/shared";
-import { carContact, type CarObstacle } from "./car-collision";
+import { carContact, type CarContact, type CarObstacle } from "./car-collision";
 import type { CarInput } from "./input";
 import { lerpPose, type Pose } from "./pose-interpolation";
 
@@ -65,7 +65,7 @@ const NO_OBSTACLES: readonly CarObstacle[] = [];
 export const PHYSICS_STEP = 1 / 120;
 export const MAX_STEPS_PER_FRAME = 8;
 /** Retain ordinary frame hitches, but discard time beyond this backlog. */
-export const MAX_ACCUMULATED_TIME = 0.5;
+export const MAX_ACCUMULATED_TIME = 0.12;
 
 export class CarPhysics {
   x = 0;
@@ -81,6 +81,7 @@ export class CarPhysics {
   private stepAccumulator = 0;
   private readonly previousPose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private readonly renderPose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
+  private readonly contact: CarContact = { nx: 0, nz: 0, depth: 0 };
   private readonly tuning: SurfaceTuning;
   readonly topSpeed: number;
   /** The centerline sample nearest (x, z), kept because a step's surface check
@@ -102,10 +103,17 @@ export class CarPhysics {
     this.heading = Math.atan2(sample.dirX, sample.dirZ);
     this.speed = 0;
     this.centerIndex = index;
+    this.nearest.x = Number.NaN;
     this.stepAccumulator = 0;
     this.touchingWall = false;
     this.impact = 0;
     this.onTrack = Math.abs(lateralOffset) <= ROAD_HALF_WIDTH + 0.6;
+    this.rememberPose();
+  }
+
+  /** Discard any unsimulated backlog (e.g. after returning from a hidden tab). */
+  resetAccumulator(): void {
+    this.stepAccumulator = 0;
     this.rememberPose();
   }
 
@@ -183,8 +191,9 @@ export class CarPhysics {
   private nearestCenterline(): Readonly<{ index: number; dist: number }> {
     const nearest = this.nearest;
     if (nearest.x !== this.x || nearest.z !== this.z) {
-      const { index, dist } = nearestCenterline(this.x, this.z, this.samples);
-      Object.assign(nearest, { x: this.x, z: this.z, index, dist });
+      nearestCenterline(this.x, this.z, this.samples, this.centerIndex, nearest);
+      nearest.x = this.x;
+      nearest.z = this.z;
     }
     return nearest;
   }
@@ -216,8 +225,9 @@ export class CarPhysics {
    */
   private collide(obstacles: readonly CarObstacle[]): void {
     let hit = false;
-    for (const other of obstacles) {
-      const contact = carContact(this, other);
+    for (let i = 0; i < obstacles.length; i++) {
+      const other = obstacles[i];
+      const contact = carContact(this, other, this.contact);
       if (!contact) continue;
       hit = true;
       const { nx, nz, depth } = contact;

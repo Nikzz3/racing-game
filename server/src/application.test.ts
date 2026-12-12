@@ -28,9 +28,18 @@ vi.mock("./replay", async (importOriginal) => ({
 class ClientSocket extends EventEmitter {
   readyState: number = WebSocket.OPEN;
   messages: Array<Record<string, unknown>> = [];
-  send(data: string, callback: (error?: Error) => void) {
-    this.messages.push(JSON.parse(data));
-    callback();
+  send(
+    data: string | Buffer,
+    optionsOrCallback?: unknown,
+    maybeCallback?: (error?: Error) => void,
+  ) {
+    const text = typeof data === "string" ? data : data.toString("utf8");
+    this.messages.push(JSON.parse(text));
+    const callback =
+      typeof optionsOrCallback === "function"
+        ? (optionsOrCallback as (error?: Error) => void)
+        : maybeCallback;
+    callback?.();
   }
   close() {
     this.readyState = WebSocket.CLOSED;
@@ -379,6 +388,7 @@ describe("daily challenge", () => {
       expect(early.messages).toEqual([expect.objectContaining({ daily: persisted })]),
     );
 
+    application.invalidateLeaderboard();
     let finishWelcome!: (value: []) => void;
     vi.mocked(topEntries).mockImplementationOnce(
       () =>
@@ -690,5 +700,83 @@ describe("lobby broadcasts", () => {
     }
     expect(submitLap).toHaveBeenCalledTimes(2);
     expect(lobby.messages.filter(({ type }) => type === "leaderboard")).toHaveLength(1);
+  });
+});
+
+describe("leaderboard caching", () => {
+  it("loads topEntries once in load() and serves subsequent welcomes from cache", async () => {
+    const initial = [
+      {
+        name: "Ace",
+        timeMs: 55_000,
+        date: "2026-10-05T00:00:00.000Z",
+        hasReplay: true,
+        difficulty: "medium" as const,
+        track: "sunset-ridge" as const,
+      },
+    ];
+    vi.mocked(topEntries).mockResolvedValue(initial);
+    const application = new RacingApplication();
+    await application.load();
+    expect(topEntries).toHaveBeenCalledTimes(1);
+
+    const first = new ClientSocket();
+    const second = new ClientSocket();
+    application.connect(first.socket);
+    application.connect(second.socket);
+
+    expect(topEntries).toHaveBeenCalledTimes(1);
+    expect(first.messages[0]).toMatchObject({ type: "welcome", leaderboard: initial });
+    expect(second.messages[0]).toMatchObject({ type: "welcome", leaderboard: initial });
+  });
+
+  it("refreshes the cached leaderboard only when submitLap reports a change", async () => {
+    const initial = [
+      {
+        name: "Ace",
+        timeMs: 55_000,
+        date: "2026-10-05T00:00:00.000Z",
+        hasReplay: true,
+        difficulty: "medium" as const,
+        track: "sunset-ridge" as const,
+      },
+    ];
+    const updated = [
+      {
+        name: "Ava",
+        timeMs: 50_000,
+        date: "2026-10-05T01:00:00.000Z",
+        hasReplay: true,
+        difficulty: "medium" as const,
+        track: "sunset-ridge" as const,
+      },
+      ...initial,
+    ];
+    vi.mocked(topEntries).mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+    vi.mocked(standings).mockResolvedValue([]);
+    const application = new RacingApplication();
+    await application.load();
+
+    const ava = await connect(application, "Ava");
+    await enter(ava, DUSK);
+
+    // Non-PB lap: submitLap returns false, cache is untouched and topEntries is not called again.
+    vi.mocked(submitLap).mockResolvedValueOnce(false);
+    driveLap(ava, 5_000);
+    await vi.waitFor(() => expect(ava.messages.at(-1)?.type).toBe("standings"));
+    expect(topEntries).toHaveBeenCalledTimes(1);
+
+    // PB lap: submitLap returns true, cache refreshes and later welcomes receive the new board.
+    const ben = await connect(application, "Ben");
+    await enter(ben, { type: "joinRoom", roomId: application.rooms.list()[0].id });
+    vi.mocked(submitLap).mockResolvedValueOnce(true);
+    driveLap(ben, 5_000);
+    await vi.waitFor(() => expect(ben.messages.at(-1)?.type).toBe("standings"));
+    expect(topEntries).toHaveBeenCalledTimes(2);
+
+    const newcomer = new ClientSocket();
+    application.connect(newcomer.socket);
+    expect(newcomer.messages[0]).toMatchObject({ type: "welcome", leaderboard: updated });
+    expect(topEntries).toHaveBeenCalledTimes(2);
   });
 });

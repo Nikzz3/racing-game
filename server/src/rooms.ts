@@ -11,6 +11,7 @@ import {
   type Difficulty,
   type PlayerSnapshot,
   type RaceFormat,
+  type RaceState,
   type ReplayFrame,
   type RoomInfo,
   type ServerMessage,
@@ -21,11 +22,17 @@ import { pool } from "./db";
 import { gridPacers, Race, type PacerReplay } from "./race";
 import { SerialQueues } from "./serial";
 import { createTiming, gridTiming, type TimingState } from "./timing";
-import { send, sendEncoded, sendLatest } from "./transport";
+import { encodeText, send, sendEncoded, sendLatest } from "./transport";
 
 export const ROOM_TTL_MS = 60 * 60 * 1000;
+/** Keepalive snapshot cadence when no driver state or room membership has changed. */
+export const SNAPSHOT_KEEPALIVE_MS = 1000;
 
 const NO_RACE = JSON.stringify({ type: "race", race: null } satisfies ServerMessage);
+const NO_RACE_BUF = encodeText(NO_RACE);
+
+const round2 = (n: number): number => Math.round(n * 100) / 100 + 0;
+const round3 = (n: number): number => Math.round(n * 1000) / 1000 + 0;
 
 export interface Player {
   id: string;
@@ -75,6 +82,11 @@ export class Room {
   raceStarting = false;
   /** The `race` message last broadcast, also sent to drivers joining mid-race. */
   private raceData = NO_RACE;
+  private raceBuf = NO_RACE_BUF;
+  private lastRaceState: RaceState | null = null;
+  /** Set on state/membership/identity/respawn changes so idle rooms fall back to 1 Hz keepalives. */
+  private snapshotDirty = true;
+  private lastSnapshotT = -Infinity;
 
   constructor(
     readonly id: string,
@@ -103,15 +115,24 @@ export class Room {
     return now >= (this.daily ? dailyEndsAt(this.daily) : this.createdAt + ROOM_TTL_MS);
   }
 
+  markSnapshotDirty(): void {
+    this.snapshotDirty = true;
+  }
+
   broadcast(message: ServerMessage): void {
-    const data = JSON.stringify(message);
+    if (this.players.size === 0) return;
+    const data = encodeText(JSON.stringify(message));
     for (const player of this.players.values()) sendEncoded(player.ws, data);
   }
 
   /** Positions are superseded every tick, so a backlogged driver skips them. */
   broadcastSnapshot(now: number): void {
+    if (this.players.size === 0) return;
+    if (!this.snapshotDirty && now - this.lastSnapshotT < SNAPSHOT_KEEPALIVE_MS) return;
+    this.snapshotDirty = false;
+    this.lastSnapshotT = now;
     const message: ServerMessage = { type: "snapshot", t: now, players: this.snapshot() };
-    const data = JSON.stringify(message);
+    const data = encodeText(JSON.stringify(message));
     for (const player of this.players.values()) sendLatest(player.ws, data);
   }
 
@@ -137,7 +158,9 @@ export class Room {
       gridTiming(driver.timing);
       driver.lapFrames = [];
     }
+    this.markSnapshotDirty();
     this.race = new Race(format, this.track, drivers, pacers, now);
+    this.lastRaceState = null;
     this.broadcast({ type: "racePacers", pacers });
     this.updateRace(now);
     return true;
@@ -147,40 +170,55 @@ export class Room {
   updateRace(now: number): void {
     if (!this.race) return;
     const race = this.race.tick(now);
-    if (!race) this.race = null;
+    if (!race) {
+      this.race = null;
+      this.lastRaceState = null;
+      if (this.raceData === NO_RACE) return;
+      this.raceData = NO_RACE;
+      this.raceBuf = NO_RACE_BUF;
+      for (const player of this.players.values()) sendEncoded(player.ws, NO_RACE_BUF);
+      return;
+    }
+    if (race === this.lastRaceState) return;
+    this.lastRaceState = race;
     const data = JSON.stringify({ type: "race", race } satisfies ServerMessage);
     if (data === this.raceData) return;
     this.raceData = data;
-    for (const player of this.players.values()) sendEncoded(player.ws, data);
+    this.raceBuf = encodeText(data);
+    for (const player of this.players.values()) sendEncoded(player.ws, this.raceBuf);
   }
 
   /** Bring a driver joining mid-race up to date: the grid's Pacers, then the race. */
   sendRace(player: Player): void {
     if (!this.race) return;
     send(player.ws, { type: "racePacers", pacers: this.race.pacers });
-    sendEncoded(player.ws, this.raceData);
+    sendEncoded(player.ws, this.raceBuf);
   }
 
   snapshot(): PlayerSnapshot[] {
-    return Array.from(this.players.values(), (player) => ({
-      id: player.id,
-      name: player.name,
-      variant: this.daily?.variant ?? player.variant,
-      x: player.x,
-      y: player.y,
-      z: player.z,
-      rot: player.rot,
-      speed: player.speed,
-      laps: player.timing.laps,
-      lastLapMs: player.timing.lastLapMs,
-      bestLapMs: player.timing.bestLapMs,
-      lapStartT: player.timing.lapStartT,
-      lapPenaltyMs: player.timing.penaltyMs,
-      missedCheckpoints: player.timing.missedCheckpoints,
-      nextCheckpoint: player.timing.next,
-      spawns: player.timing.spawns,
-      t: player.stateT ?? undefined,
-    }));
+    const snapshots: PlayerSnapshot[] = [];
+    for (const player of this.players.values()) {
+      snapshots.push({
+        id: player.id,
+        name: player.name,
+        variant: this.daily?.variant ?? player.variant,
+        x: round2(player.x),
+        y: round2(player.y),
+        z: round2(player.z),
+        rot: round3(player.rot),
+        speed: round2(player.speed),
+        laps: player.timing.laps,
+        lastLapMs: player.timing.lastLapMs,
+        bestLapMs: player.timing.bestLapMs,
+        lapStartT: player.timing.lapStartT,
+        lapPenaltyMs: player.timing.penaltyMs,
+        missedCheckpoints: player.timing.missedCheckpoints,
+        nextCheckpoint: player.timing.next,
+        spawns: player.timing.spawns,
+        t: player.stateT === null ? undefined : Math.round(player.stateT),
+      });
+    }
+    return snapshots;
   }
 }
 
@@ -256,6 +294,7 @@ export class RoomManager {
     player.lapFrames = [];
     player.room = room;
     room.players.set(player.id, player);
+    room.markSnapshotDirty();
     return room;
   }
 
@@ -263,6 +302,7 @@ export class RoomManager {
     const room = player.room;
     if (!room) return null;
     room.players.delete(player.id);
+    room.markSnapshotDirty();
     // Leaving mid-race, for another Room or for good, is a DNF.
     room.race?.leave(player.id, Date.now());
     player.room = null;

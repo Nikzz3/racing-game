@@ -8,6 +8,7 @@ import {
   engineLoopLevels,
   hearing,
   roughness,
+  type Hearing,
   type Listener,
 } from "./sound-model";
 import type { SoundSettings } from "./sound-settings";
@@ -19,6 +20,15 @@ const GESTURES = ["pointerdown", "pointerup", "keydown", "touchend"] as const;
 const GLIDE = 0.03;
 /** How long a voice takes to fall silent when it stops (s). */
 const RELEASE = 0.05;
+/** Delay (ms) letting master gain fade smoothly to 0 before suspending the AudioContext. */
+const FADE_SUSPEND_MS = (RELEASE * 2 + 0.05) * 1000;
+/** AudioParam scheduling cadence (s): matches GLIDE = 0.03 s so 60–165 Hz loops schedule at 30 Hz. */
+const PARAM_INTERVAL = 1 / 30;
+/** Negligible AudioParam deltas below which setTargetAtTime() is skipped. */
+const GAIN_EPS = 1e-3;
+const RATE_EPS = 1e-3;
+const FREQ_EPS = 5;
+const PAN_EPS = 5e-3;
 
 // The mix, before the driver's volume.
 const ENGINE_LEVEL = 0.55;
@@ -82,6 +92,7 @@ export class Sound {
   private unavailable = false;
   /** Whether the context has ever run; see `gesture`. */
   private started = false;
+  private suspendTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     readonly settings: SoundSettings,
@@ -92,6 +103,10 @@ export class Sound {
     document.addEventListener("visibilitychange", this.wake);
   }
 
+  private get silent(): boolean {
+    return this.settings.gain === 0;
+  }
+
   /** The sound of one race, or null where the browser has no Web Audio. */
   race(topSpeed: number): RaceSound | null {
     const context = this.open();
@@ -99,11 +114,18 @@ export class Sound {
     let race: RaceSound;
     try {
       this.mix ??= buildMix(context, this.settings.gain);
-      race = new RaceSound(context, this.mix.master, this.mix.buffers, topSpeed, () => {
-        this.races--;
-        // Let the stopped voices fade before the context stops rendering.
-        setTimeout(this.wake, (RELEASE * 2 + 0.05) * 1000);
-      });
+      race = new RaceSound(
+        context,
+        this.mix.master,
+        this.mix.buffers,
+        topSpeed,
+        () => {
+          this.races--;
+          // Let the stopped voices fade before the context stops rendering.
+          setTimeout(this.wake, FADE_SUSPEND_MS);
+        },
+        () => this.silent,
+      );
     } catch (error) {
       // Out of memory, say: lose the sound, not the race. Any voice started before the
       // failure never had its level raised from 0.
@@ -138,38 +160,64 @@ export class Sound {
     return this.context;
   }
 
+  private markStarted(): void {
+    if (this.started) return;
+    this.started = true;
+    for (const type of GESTURES) window.removeEventListener(type, this.gesture, { capture: true });
+  }
+
+  private resumeContext(context: AudioContext): void {
+    context.resume().catch(() => undefined);
+    // Synchronous test doubles (and some environments) transition before returning.
+    if (context.state === "running") this.markStarted();
+  }
+
   /**
    * Started inside a gesture, the context may be resumed later without one. A start can
    * be refused (a touch only counts once released), so every gesture retries until the
-   * context has run once.
+   * context has run once, after which the gesture listeners are removed.
    */
   private gesture = (): void => {
     const context = this.open();
-    if (context && !this.started && context.state !== "running")
-      context.resume().catch(() => undefined);
+    if (context && !this.started && context.state !== "running") this.resumeContext(context);
     else this.wake();
   };
 
   /**
-   * Runs the context while a race is on a visible page and suspends it otherwise. As a
-   * gesture listener it also retries a start the autoplay policy refused.
+   * Runs the context while an audible race is on a visible page and suspends it otherwise.
+   * As a gesture listener it also retries a start the autoplay policy refused.
    */
   private wake = (): void => {
     const context = this.context;
     if (!context) return;
-    if (context.state === "running") this.started = true;
-    const wanted = this.races > 0 && !document.hidden;
+    if (context.state === "running") this.markStarted();
+    const wanted = this.races > 0 && !document.hidden && !this.silent;
     // Safari also stops a context as "interrupted" (a phone call, say), which resume() ends.
     // Both reject while the context is closing; there is nothing left to play then.
     const { state } = context;
-    if (wanted && state !== "running" && state !== "closed")
-      context.resume().catch(() => undefined);
-    else if (!wanted && state === "running") context.suspend().catch(() => undefined);
+    if (wanted && state !== "running" && state !== "closed") {
+      this.resumeContext(context);
+    } else if (!wanted && state === "running") {
+      context.suspend().catch(() => undefined);
+    }
   };
 
   private applyVolume(): void {
+    if (this.suspendTimer !== null) {
+      clearTimeout(this.suspendTimer);
+      this.suspendTimer = null;
+    }
     if (!this.context || !this.mix) return;
-    this.mix.master.gain.setTargetAtTime(this.settings.gain, this.context.currentTime, GLIDE);
+    const gain = this.settings.gain;
+    this.mix.master.gain.setTargetAtTime(gain, this.context.currentTime, GLIDE);
+    if (gain === 0) {
+      this.suspendTimer = setTimeout(() => {
+        this.suspendTimer = null;
+        this.wake();
+      }, FADE_SUSPEND_MS);
+    } else {
+      this.wake();
+    }
   }
 }
 
@@ -203,6 +251,16 @@ function buildMix(
   };
 }
 
+interface AudibleCar {
+  id: string;
+  speed: number;
+  pacer: boolean;
+  distance: number;
+  pan: number;
+  level: number;
+  rank: number;
+}
+
 /**
  * Everything one race sounds like: the driver's engine, the road or grass
  * under the car and the thud of a hit, plus a quieter engine placed in the stereo field
@@ -215,7 +273,14 @@ export class RaceSound {
   private readonly road: LoopVoice;
   private readonly gravel: LoopVoice;
   private readonly others = new Map<string, OtherCar>();
+  private readonly audible: AudibleCar[] = [];
+  private readonly audiblePool: AudibleCar[] = [];
+  private readonly present = new Set<string>();
+  private readonly heardScratch: Hearing = { distance: 0, pan: 0, level: 0 };
   private lastThud = Number.NEGATIVE_INFINITY;
+  private paramElapsed = 0;
+  private initialized = false;
+  private hadDriver: boolean | null = null;
   private ended = false;
 
   constructor(
@@ -224,6 +289,7 @@ export class RaceSound {
     private readonly buffers: SoundBuffers,
     private readonly topSpeed: number,
     private readonly onEnd: () => void,
+    private readonly isSilent: () => boolean = () => false,
   ) {
     this.output = context.createGain();
     this.output.connect(destination);
@@ -258,14 +324,34 @@ export class RaceSound {
     listener: Listener,
     cars: readonly HeardCar[],
   ): void {
-    if (this.ended) return;
-    if (driver) this.drive(dt, driver);
-    else this.silence();
-    this.hear(dt, listener, cars);
+    if (this.ended || this.context.state !== "running" || this.isSilent()) return;
+    const hasDriver = driver !== null;
+    const modeChanged = this.hadDriver !== hasDriver;
+    this.hadDriver = hasDriver;
+    this.paramElapsed += Math.max(0, dt);
+    const scheduleParams = !this.initialized || modeChanged || this.paramElapsed >= PARAM_INTERVAL;
+    if (scheduleParams) {
+      const stepDt = this.paramElapsed;
+      this.paramElapsed = 0;
+      this.initialized = true;
+      if (driver) this.drive(stepDt, driver);
+      else this.silence();
+      this.hear(stepDt, listener, cars, true);
+    } else {
+      if (driver && driver.hit > 0) this.maybeThud(driver.hit);
+      this.hear(0, listener, cars, false);
+    }
+  }
+
+  private maybeThud(hit: number): void {
+    const now = this.context.currentTime;
+    if (now - this.lastThud >= THUD_GAP) {
+      this.lastThud = now;
+      this.thud(hit);
+    }
   }
 
   private drive(dt: number, driver: DriverSound): void {
-    const now = this.context.currentTime;
     const speed = Math.abs(driver.speed);
     const speedShare = Math.min(1, speed / Math.max(1, this.topSpeed));
     this.engine.update(dt, driver.speed, driver.throttle);
@@ -279,10 +365,7 @@ export class RaceSound {
       GRAVEL_LEVEL * roughness(driver.speed, driver.onTrack),
       0.7 + 0.5 * Math.min(1, speed / 20),
     );
-    if (driver.hit > 0 && now - this.lastThud >= THUD_GAP) {
-      this.lastThud = now;
-      this.thud(driver.hit);
-    }
+    if (driver.hit > 0) this.maybeThud(driver.hit);
   }
 
   private silence(): void {
@@ -292,30 +375,67 @@ export class RaceSound {
   }
 
   /** Gives the nearest cars an engine voice placed where they are, and releases the rest. */
-  private hear(dt: number, listener: Listener, cars: readonly HeardCar[]): void {
-    const audible: (HeardCar & ReturnType<typeof hearing> & { rank: number })[] = [];
-    for (const car of cars) {
-      const heard = hearing(listener, car.x, car.z);
+  private hear(
+    dt: number,
+    listener: Listener,
+    cars: readonly HeardCar[],
+    scheduleParams: boolean,
+  ): void {
+    const audible = this.audible;
+    audible.length = 0;
+    let count = 0;
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i];
+      const heard = hearing(listener, car.x, car.z, this.heardScratch);
       // Other clients' poses are relayed unchecked, and an AudioParam throws on a value
       // that isn't finite: a forged pose must not reach one.
       if (!Number.isFinite(heard.distance) || !Number.isFinite(car.speed)) continue;
       // A car already heard keeps its voice until another is clearly nearer, so two cars
       // at the edge of earshot don't trade one back and forth.
       const rank = heard.distance * (this.others.has(car.id) ? VOICE_HYSTERESIS : 1);
-      audible.push({ ...car, ...heard, rank });
+      let entry = this.audiblePool[count];
+      if (!entry) {
+        entry = {
+          id: car.id,
+          speed: car.speed,
+          pacer: Boolean(car.pacer),
+          distance: heard.distance,
+          pan: heard.pan,
+          level: heard.level,
+          rank,
+        };
+        this.audiblePool[count] = entry;
+      } else {
+        entry.id = car.id;
+        entry.speed = car.speed;
+        entry.pacer = Boolean(car.pacer);
+        entry.distance = heard.distance;
+        entry.pan = heard.pan;
+        entry.level = heard.level;
+        entry.rank = rank;
+      }
+      audible.push(entry);
+      count++;
     }
-    audible.sort((a, b) => a.rank - b.rank);
-    const present = new Set<string>();
-    for (const car of audible.slice(0, HEARD_CARS)) {
+    if (audible.length > 1) audible.sort(byRank);
+    const present = this.present;
+    present.clear();
+    const limit = Math.min(audible.length, HEARD_CARS);
+    for (let i = 0; i < limit; i++) {
+      const car = audible[i];
       present.add(car.id);
       let other = this.others.get(car.id);
+      let created = false;
       if (!other) {
         other = new OtherCar(this.context, this.buffers.engine, this.output, this.topSpeed);
         other.place(car.distance, car.speed);
         this.others.set(car.id, other);
+        created = true;
       }
-      const base = car.pacer ? PACER_ENGINE_LEVEL : OTHER_ENGINE_LEVEL;
-      other.update(dt, car.speed, car.distance, car.pan, base * car.level);
+      if (scheduleParams || created) {
+        const base = car.pacer ? PACER_ENGINE_LEVEL : OTHER_ENGINE_LEVEL;
+        other.update(created ? 0 : dt, car.speed, car.distance, car.pan, base * car.level);
+      }
     }
     for (const [id, other] of this.others) {
       if (present.has(id)) continue;
@@ -350,6 +470,10 @@ export class RaceSound {
   }
 }
 
+function byRank(a: AudibleCar, b: AudibleCar): number {
+  return a.rank - b.rank;
+}
+
 /**
  * One engine: every loop plays at once, pitched to the revs, and the two built nearest
  * them are faded in. Load opens a low-pass filter and raises the level.
@@ -359,6 +483,11 @@ class EngineVoice {
   private readonly levels: GainNode[];
   private readonly tone: BiquadFilterNode;
   readonly output: GainNode;
+  private readonly loopLevels: number[];
+  private readonly lastLevels: number[];
+  private readonly lastRates: number[];
+  private lastTone = Number.NaN;
+  private lastLoudness = Number.NaN;
 
   constructor(
     private readonly context: AudioContext,
@@ -370,6 +499,9 @@ class EngineVoice {
     this.output = context.createGain();
     this.output.gain.value = 0;
     this.tone.connect(this.output).connect(destination);
+    this.loopLevels = buffers.map(() => 0);
+    this.lastLevels = buffers.map(() => Number.NaN);
+    this.lastRates = buffers.map(() => Number.NaN);
     this.levels = buffers.map(() => {
       const level = context.createGain();
       level.gain.value = 0;
@@ -377,8 +509,8 @@ class EngineVoice {
       return level;
     });
     try {
-      for (const [index, buffer] of buffers.entries())
-        this.sources.push(startLoop(context, buffer, this.levels[index]));
+      for (let i = 0; i < buffers.length; i++)
+        this.sources.push(startLoop(context, buffers[i], this.levels[i]));
     } catch (error) {
       // Don't leave the loops that did start running with nothing to stop them.
       for (const source of this.sources) source.stop();
@@ -389,14 +521,39 @@ class EngineVoice {
   /** `pitch` bends the whole note, for Doppler. */
   set(rpm: number, load: number, level: number, pitch = 1): void {
     const now = this.context.currentTime;
-    const levels = engineLoopLevels(rpm, ENGINE_LOOP_RPMS);
-    for (const [index, source] of this.sources.entries()) {
-      source.playbackRate.setTargetAtTime((rpm / ENGINE_LOOP_RPMS[index]) * pitch, now, GLIDE);
-      this.levels[index].gain.setTargetAtTime(levels[index], now, GLIDE);
+    const levels = engineLoopLevels(rpm, ENGINE_LOOP_RPMS, this.loopLevels);
+    for (let i = 0; i < this.sources.length; i++) {
+      const targetLevel = levels[i];
+      if (
+        Number.isNaN(this.lastLevels[i]) ||
+        Math.abs(targetLevel - this.lastLevels[i]) > GAIN_EPS ||
+        (targetLevel === 0 && this.lastLevels[i] !== 0)
+      ) {
+        this.lastLevels[i] = targetLevel;
+        this.levels[i].gain.setTargetAtTime(targetLevel, now, GLIDE);
+      }
+      if (targetLevel > GAIN_EPS) {
+        const rate = (rpm / ENGINE_LOOP_RPMS[i]) * pitch;
+        if (Number.isNaN(this.lastRates[i]) || Math.abs(rate - this.lastRates[i]) > RATE_EPS) {
+          this.lastRates[i] = rate;
+          this.sources[i].playbackRate.setTargetAtTime(rate, now, GLIDE);
+        }
+      }
     }
-    this.tone.frequency.setTargetAtTime(500 + 2500 * load + 0.3 * rpm, now, GLIDE);
+    const tone = 500 + 2500 * load + 0.3 * rpm;
+    if (Number.isNaN(this.lastTone) || Math.abs(tone - this.lastTone) > FREQ_EPS) {
+      this.lastTone = tone;
+      this.tone.frequency.setTargetAtTime(tone, now, GLIDE);
+    }
     const loudness = level * (0.4 + 0.6 * load) * (0.8 + 0.2 * (rpm / REDLINE_RPM));
-    this.output.gain.setTargetAtTime(loudness, now, GLIDE);
+    if (
+      Number.isNaN(this.lastLoudness) ||
+      Math.abs(loudness - this.lastLoudness) > GAIN_EPS ||
+      (loudness === 0 && this.lastLoudness !== 0)
+    ) {
+      this.lastLoudness = loudness;
+      this.output.gain.setTargetAtTime(loudness, now, GLIDE);
+    }
   }
 
   stop(): void {
@@ -413,6 +570,7 @@ class OtherCar {
   private distance = 0;
   /** How fast it is moving away from the listener (m/s), smoothed. */
   private receding = 0;
+  private lastPan = Number.NaN;
 
   constructor(
     private readonly context: AudioContext,
@@ -448,7 +606,10 @@ class OtherCar {
     this.engine.update(dt, speed, apparentThrottle(this.speed, speed, dt));
     this.speed = speed;
     this.distance = distance;
-    this.panner.pan.setTargetAtTime(pan, this.context.currentTime, GLIDE);
+    if (Number.isNaN(this.lastPan) || Math.abs(pan - this.lastPan) > PAN_EPS) {
+      this.lastPan = pan;
+      this.panner.pan.setTargetAtTime(pan, this.context.currentTime, GLIDE);
+    }
     this.voice.set(this.engine.rpm, this.engine.load, level, dopplerShift(this.receding));
   }
 
@@ -463,6 +624,9 @@ class LoopVoice {
   private readonly source: AudioBufferSourceNode;
   private readonly output: GainNode;
   private readonly tone: BiquadFilterNode | null = null;
+  private lastLevel = Number.NaN;
+  private lastRate = Number.NaN;
+  private lastCutoff = Number.NaN;
 
   constructor(
     private readonly context: AudioContext,
@@ -486,9 +650,28 @@ class LoopVoice {
 
   set(level: number, rate: number, cutoff?: number): void {
     const now = this.context.currentTime;
-    this.output.gain.setTargetAtTime(level, now, GLIDE);
-    this.source.playbackRate.setTargetAtTime(rate, now, GLIDE);
-    if (cutoff !== undefined) this.tone?.frequency.setTargetAtTime(cutoff, now, GLIDE);
+    if (
+      Number.isNaN(this.lastLevel) ||
+      Math.abs(level - this.lastLevel) > GAIN_EPS ||
+      (level === 0 && this.lastLevel !== 0)
+    ) {
+      this.lastLevel = level;
+      this.output.gain.setTargetAtTime(level, now, GLIDE);
+    }
+    if (level > GAIN_EPS) {
+      if (Number.isNaN(this.lastRate) || Math.abs(rate - this.lastRate) > RATE_EPS) {
+        this.lastRate = rate;
+        this.source.playbackRate.setTargetAtTime(rate, now, GLIDE);
+      }
+      if (
+        cutoff !== undefined &&
+        this.tone &&
+        (Number.isNaN(this.lastCutoff) || Math.abs(cutoff - this.lastCutoff) > FREQ_EPS)
+      ) {
+        this.lastCutoff = cutoff;
+        this.tone.frequency.setTargetAtTime(cutoff, now, GLIDE);
+      }
+    }
   }
 
   stop(): void {

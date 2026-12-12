@@ -1,6 +1,9 @@
 import type { ClientMessage, ServerMessage } from "@racing/shared";
 export type ConnectionState = "connected" | "connecting" | "offline";
 
+/** Drop superseded 20 Hz state updates once the uplink queue exceeds 16 KB. */
+export const MAX_STATE_BUFFERED_BYTES = 16_384;
+
 export class Net {
   private socket: WebSocket | null = null;
   private cancelConnection: (() => void) | null = null;
@@ -62,7 +65,9 @@ export class Net {
     });
   }
   send(message: ClientMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    if (message.type === "state" && this.socket.bufferedAmount > MAX_STATE_BUFFERED_BYTES) return;
+    this.socket.send(JSON.stringify(message));
   }
   onMessage(callback: (message: ServerMessage) => void): () => void {
     this.messages.add(callback);

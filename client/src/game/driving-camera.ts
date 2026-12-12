@@ -8,6 +8,18 @@ const direction = new THREE.Vector3();
 const showcase = new THREE.Vector3();
 const focalPoint = new THREE.Vector3();
 
+/** Lens framing (FOV + view offset) for the opening portrait and pullback. */
+export function gridLens(camera: THREE.PerspectiveCamera, release: number): void {
+  const aspect = camera.aspect;
+  const landscape = THREE.MathUtils.smoothstep(aspect, 0.86, 1.28);
+  const portraitFov = THREE.MathUtils.radToDeg(2 * Math.atan((0.42 + landscape * 0.18) / aspect));
+  camera.fov = THREE.MathUtils.lerp(Math.max(40, portraitFov), 64, release);
+  if (release < 1) {
+    const shift = 1 - release;
+    camera.setViewOffset(aspect, 1, -0.205 * aspect * landscape * shift, -0.072 * shift, aspect, 1);
+  } else camera.clearViewOffset();
+}
+
 /** A low rear three-quarter portrait pulls out to the exact chase framing. */
 export function gridCamera(
   camera: THREE.PerspectiveCamera,
@@ -18,7 +30,6 @@ export function gridCamera(
 ): void {
   const dx = Math.sin(heading);
   const dz = Math.cos(heading);
-  const aspect = camera.aspect;
   snapBehindCar(camera, x, z, heading);
   camera.getWorldDirection(direction);
   focalPoint.copy(camera.position).addScaledVector(direction, 14);
@@ -26,14 +37,7 @@ export function gridCamera(
   camera.position.lerp(showcase, 1 - release);
   showcase.set(x, 0.9, z);
   camera.lookAt(focalPoint.lerp(showcase, 1 - release));
-
-  const landscape = THREE.MathUtils.smoothstep(aspect, 0.86, 1.28);
-  const portraitFov = THREE.MathUtils.radToDeg(2 * Math.atan((0.42 + landscape * 0.18) / aspect));
-  camera.fov = THREE.MathUtils.lerp(Math.max(40, portraitFov), 64, release);
-  if (release < 1) {
-    const shift = 1 - release;
-    camera.setViewOffset(aspect, 1, -0.205 * aspect * landscape * shift, -0.072 * shift, aspect, 1);
-  } else camera.clearViewOffset();
+  gridLens(camera, release);
 }
 
 /** Match the opening shot while keeping the car drivable throughout the pullback. */

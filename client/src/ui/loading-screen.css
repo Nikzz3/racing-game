@@ -118,19 +118,21 @@
 }
 .loading-meter::-webkit-progress-value {
   background: var(--accent);
-  transition: width 120ms linear;
 }
 .loading-meter::-moz-progress-bar {
   background: var(--accent);
 }
 .loading-meter:indeterminate {
-  background: linear-gradient(90deg, #fff3 0 25%, var(--accent) 45% 55%, #fff3 75%);
-  background-size: 220% 100%;
-  animation: loading-sweep 1.5s linear infinite;
+  background: linear-gradient(90deg, #fff3 0%, var(--accent) 50%, #fff3 100%);
+  will-change: opacity;
+  animation: loading-pulse 1.2s ease-in-out infinite alternate;
 }
-@keyframes loading-sweep {
+@keyframes loading-pulse {
+  from {
+    opacity: 0.45;
+  }
   to {
-    background-position: -220% 0;
+    opacity: 1;
   }
 }
 .loading-error-actions,
@@ -283,8 +285,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .game-loading,
-  .loading-meter::-webkit-progress-value {
+  .game-loading {
     transition: none;
   }
   .loading-meter:indeterminate {

@@ -12,6 +12,7 @@ export class TrackStage {
   private readonly renderer = new THREE.WebGLRenderer({
     alpha: true,
     antialias: this.quality.tier !== "low",
+    powerPreference: "high-performance",
   });
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 80);
@@ -100,6 +101,7 @@ export class TrackStage {
   }
 
   setActive(active: boolean): void {
+    if (this.active === active) return;
     this.active = active;
     cancelAnimationFrame(this.animation);
     this.animation = 0;

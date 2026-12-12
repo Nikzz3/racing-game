@@ -3,7 +3,7 @@ import { SUNSET_RIDGE, type Variant } from "@racing/shared";
 import { createCarMesh, disposeCarMesh } from "./car";
 import { createScene, disposeWorld, updateSun, type SceneBundle } from "./scene";
 import { buildTrack } from "./trackMesh";
-import { gridCamera, START_SAMPLE } from "./driving-camera";
+import { gridCamera, gridLens, START_SAMPLE } from "./driving-camera";
 
 const start = SUNSET_RIDGE.samples.at(START_SAMPLE)!;
 const heading = Math.atan2(start.dirX, start.dirZ);
@@ -44,7 +44,7 @@ export function flyoverCamera(camera: THREE.PerspectiveCamera, progress: number)
   // Ease to rest without a visibly stationary first shot.
   const u = t < 0.8 ? t / 0.9 : 1 - (1 - t) ** 2 / 0.36;
   const close = THREE.MathUtils.smoothstep(u, 0.57, 1);
-  gridCamera(camera, start.x, start.z, heading, 1 - close);
+  gridLens(camera, 1 - close);
   eye.getPoint(u, camera.position);
   camera.lookAt(aim.getPoint(u, target));
   camera.rotateZ(0.045 * Math.sin(2 * Math.PI * u) * (1 - close));
@@ -55,7 +55,10 @@ export class IntroFlight {
   private readonly world: SceneBundle;
   private readonly car: THREE.Group;
   private animation = 0;
+  private resizeFrame = 0;
+  private resizePending = false;
   private started: number | null = null;
+  private hiddenAt: number | null = null;
   private progress = 0;
 
   constructor(
@@ -74,6 +77,7 @@ export class IntroFlight {
       this.draw();
       this.world.renderer.domElement.addEventListener("webglcontextlost", this.onFailure);
       window.addEventListener("resize", this.resize);
+      document.addEventListener("visibilitychange", this.onVisibility);
       this.animation = requestAnimationFrame(this.frame);
     } catch (error) {
       this.dispose();
@@ -82,12 +86,41 @@ export class IntroFlight {
   }
 
   private resize = (): void => {
+    this.resizePending = true;
+    if (this.progress >= 1 && !this.resizeFrame) {
+      this.resizeFrame = requestAnimationFrame(() => {
+        this.resizeFrame = 0;
+        if (!this.resizePending) return;
+        this.applyResize();
+        this.draw();
+      });
+    }
+  };
+
+  private applyResize(): void {
+    this.resizePending = false;
     const { renderer, camera } = this.world;
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
     camera.aspect = width / height;
     renderer.setSize(width, height);
-    this.draw();
+  }
+
+  private onVisibility = (): void => {
+    if (document.hidden) {
+      this.hiddenAt = performance.now();
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
+      return;
+    }
+    if (this.hiddenAt !== null) {
+      const away = Math.max(0, performance.now() - this.hiddenAt);
+      this.hiddenAt = null;
+      if (this.started !== null) this.started += away;
+    }
+    if (this.progress < 1 && this.animation === 0) {
+      this.animation = requestAnimationFrame(this.frame);
+    }
   };
 
   private draw(): void {
@@ -98,6 +131,9 @@ export class IntroFlight {
   }
 
   private frame = (time: number): void => {
+    this.animation = 0;
+    if (document.hidden) return;
+    if (this.resizePending) this.applyResize();
     this.started ??= time;
     this.progress = Math.min(1, (time - this.started) / FLIGHT_MS);
     try {
@@ -113,6 +149,7 @@ export class IntroFlight {
 
   skip(): void {
     cancelAnimationFrame(this.animation);
+    if (this.resizePending) this.applyResize();
     this.progress = 1;
     this.draw();
     this.onLand();
@@ -120,7 +157,10 @@ export class IntroFlight {
 
   takeWorld(): SceneBundle {
     cancelAnimationFrame(this.animation);
+    cancelAnimationFrame(this.resizeFrame);
+    this.resizeFrame = 0;
     window.removeEventListener("resize", this.resize);
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.world.renderer.domElement.removeEventListener("webglcontextlost", this.onFailure);
     if (this.car) {
       this.car.removeFromParent();

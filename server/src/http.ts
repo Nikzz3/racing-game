@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { constants, gzip } from "node:zlib";
+import { gzip } from "node:zlib";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -25,8 +25,8 @@ const MIME_TYPES: Record<string, string> = {
   ".onnx": "application/octet-stream",
 };
 
-/** Text formats worth gzipping; binary models and images barely shrink. */
-const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".gltf"]);
+/** Formats that shrink meaningfully under gzip (text, WASM, and uncompressed GLB geometry). */
+const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".gltf", ".glb", ".wasm"]);
 /** Compressed copies are kept in memory, so only small files qualify. */
 const MAX_COMPRESSED_SOURCE_BYTES = 8 * 1024 * 1024;
 /** Vite's build output: `assets/<name>-<content hash>.<ext>`, never rewritten in place. */
@@ -84,9 +84,7 @@ export function createHttpHandler(clientDirectory: string) {
   function gzipped(file: string, etag: string): Promise<Buffer> {
     const cached = compressed.get(file);
     if (cached?.etag === etag) return cached.body;
-    const body = readFile(file).then((source) =>
-      gzipAsync(source, { level: constants.Z_BEST_COMPRESSION }),
-    );
+    const body = readFile(file).then((source) => gzipAsync(source, { level: 6 }));
     compressed.set(file, { etag, body });
     body.catch(() => {
       if (compressed.get(file)?.body === body) compressed.delete(file);

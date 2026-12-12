@@ -22,50 +22,87 @@ export interface CarContact {
   depth: number;
 }
 
+const MAX_REACH = 2 * Math.hypot(CAR_HALF_LENGTH, CAR_HALF_WIDTH);
+const MAX_REACH_SQ = MAX_REACH * MAX_REACH;
+
 /**
  * Separating-axis test between two car footprints (oriented rectangles on the
  * ground plane). Returns the shortest way out for `car`, or null when they do
- * not overlap.
+ * not overlap. Pass `out` on hot paths to avoid per-hit allocations.
  */
-export function carContact(car: Readonly<Pose>, other: CarObstacle): CarContact | null {
+export function carContact(
+  car: Readonly<Pose>,
+  other: CarObstacle,
+  out?: CarContact,
+): CarContact | null {
   const dx = car.x - other.x;
   const dz = car.z - other.z;
-  const reach = CAR_HALF_LENGTH * 2 + CAR_HALF_WIDTH * 2;
-  if (dx * dx + dz * dz > reach * reach) return null;
-  const axes = [...carAxes(car.heading), ...carAxes(other.heading)];
-  let best: CarContact | null = null;
-  for (const [ax, az] of axes) {
-    const along = dx * ax + dz * az;
-    const depth =
-      projectedRadius(car.heading, ax, az) +
-      projectedRadius(other.heading, ax, az) -
-      Math.abs(along);
-    if (depth <= 0) return null;
-    if (best && depth >= best.depth) continue;
-    // An exact overlap has no direction to part along. Orient the axis the same way
-    // on both clients (each may hold it negated, with rounding noise in the other
-    // component) so opposite `side`s part the cars.
-    const canonical = Math.abs(ax) > 1e-9 ? Math.sign(ax) : Math.sign(az);
-    const sign = along === 0 ? other.side * canonical : Math.sign(along);
-    best = { nx: ax * sign, nz: az * sign, depth };
+  if (dx * dx + dz * dz > MAX_REACH_SQ) return null;
+
+  const s1 = Math.sin(car.heading);
+  const c1 = Math.cos(car.heading);
+  const s2 = Math.sin(other.heading);
+  const c2 = Math.cos(other.heading);
+
+  const absCos = Math.abs(s1 * s2 + c1 * c2);
+  const absSin = Math.abs(c1 * s2 - s1 * c2);
+  const sumLong = CAR_HALF_LENGTH + CAR_HALF_LENGTH * absCos + CAR_HALF_WIDTH * absSin;
+  const sumWide = CAR_HALF_WIDTH + CAR_HALF_LENGTH * absSin + CAR_HALF_WIDTH * absCos;
+
+  // Axis 1: car forward (s1, c1)
+  const along1 = dx * s1 + dz * c1;
+  const depth1 = sumLong - Math.abs(along1);
+  if (depth1 <= 0) return null;
+  let bestDepth = depth1;
+  let bestAx = s1;
+  let bestAz = c1;
+  let bestAlong = along1;
+
+  // Axis 2: car right (c1, -s1)
+  const along2 = dx * c1 - dz * s1;
+  const depth2 = sumWide - Math.abs(along2);
+  if (depth2 <= 0) return null;
+  if (depth2 < bestDepth) {
+    bestDepth = depth2;
+    bestAx = c1;
+    bestAz = -s1;
+    bestAlong = along2;
   }
-  return best;
-}
 
-/** Forward and right unit vectors for a heading (forward is +z at heading 0). */
-function carAxes(heading: number): [number, number][] {
-  const sin = Math.sin(heading);
-  const cos = Math.cos(heading);
-  return [
-    [sin, cos],
-    [cos, -sin],
-  ];
-}
+  // Axis 3: other forward (s2, c2)
+  const along3 = dx * s2 + dz * c2;
+  const depth3 = sumLong - Math.abs(along3);
+  if (depth3 <= 0) return null;
+  if (depth3 < bestDepth) {
+    bestDepth = depth3;
+    bestAx = s2;
+    bestAz = c2;
+    bestAlong = along3;
+  }
 
-function projectedRadius(heading: number, ax: number, az: number): number {
-  const sin = Math.sin(heading);
-  const cos = Math.cos(heading);
-  return (
-    CAR_HALF_LENGTH * Math.abs(sin * ax + cos * az) + CAR_HALF_WIDTH * Math.abs(cos * ax - sin * az)
-  );
+  // Axis 4: other right (c2, -s2)
+  const along4 = dx * c2 - dz * s2;
+  const depth4 = sumWide - Math.abs(along4);
+  if (depth4 <= 0) return null;
+  if (depth4 < bestDepth) {
+    bestDepth = depth4;
+    bestAx = c2;
+    bestAz = -s2;
+    bestAlong = along4;
+  }
+
+  // An exact overlap has no direction to part along. Orient the axis the same way
+  // on both clients (each may hold it negated, with rounding noise in the other
+  // component) so opposite `side`s part the cars.
+  const canonical = Math.abs(bestAx) > 1e-9 ? Math.sign(bestAx) : Math.sign(bestAz);
+  const sign = bestAlong === 0 ? other.side * canonical : Math.sign(bestAlong);
+  const nx = bestAx * sign;
+  const nz = bestAz * sign;
+  if (out) {
+    out.nx = nx;
+    out.nz = nz;
+    out.depth = bestDepth;
+    return out;
+  }
+  return { nx, nz, depth: bestDepth };
 }

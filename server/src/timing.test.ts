@@ -92,6 +92,22 @@ describe("updateTiming — speed bound", () => {
     updateTiming(t, START.x + 100_000, START.z, 1500, CHECKPOINTS, MAX_SPEED, MIN_LAP_MS);
     expect(t.lapImplausible).toBe(true);
   });
+
+  it("handles bursts exceeding the initial ring-buffer capacity while keeping window distance accurate", () => {
+    const t = createTiming();
+    at(t, 0, 0);
+    // 100 honest samples in 1 s (exceeding initial capacity of 64) at 10 m/s.
+    for (let i = 1; i <= 100; i++) {
+      updateTiming(t, START.x + i * 0.1, START.z, i * 10, CHECKPOINTS, MAX_SPEED, MIN_LAP_MS);
+    }
+    expect(t.lapImplausible).toBe(false);
+    expect(t.windowSamples.length).toBe(101);
+    expect(t.windowDistance).toBeCloseTo(10, 6);
+
+    // Advancing past the window trims old samples cleanly.
+    updateTiming(t, START.x + 10.1, START.z, 1_500, CHECKPOINTS, MAX_SPEED, MIN_LAP_MS);
+    expect(t.windowDistance).toBeCloseTo(5.1, 6);
+  });
 });
 
 describe("updateTiming — lap-time floor", () => {

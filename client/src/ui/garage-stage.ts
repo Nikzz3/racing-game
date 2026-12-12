@@ -30,8 +30,11 @@ export class GarageStage {
   private disposed = false;
   private animation = 0;
   private lastDraw = 0;
+  private lastShadowX = Number.NaN;
+  private lastCarsVisible = true;
   private travelling = false;
-  private drag: { pointerId: number; x: number } | null = null;
+  private orbitDirty = false;
+  private drag: { pointerId: number; x: number; width: number } | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -40,15 +43,21 @@ export class GarageStage {
     // The lobby only redraws while something moves, so it keeps MSAA on medium,
     // where the race turns it off; software rendering still skips it and shadows.
     const quality = renderQuality();
+    const garage = getModel("environment:garage");
+    const hasEnv = garage !== null;
     this.renderer = new THREE.WebGLRenderer({
-      alpha: true,
+      alpha: !hasEnv,
       antialias: quality.tier !== "low",
+      powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio, 1.5));
-    this.renderer.setClearColor(0, 0);
+    if (hasEnv) this.renderer.setClearColor(0x0a1019, 1);
+    else this.renderer.setClearColor(0, 0);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = quality.shadows;
     const canvas = this.renderer.domElement;
     canvas.className = "garage-stage-canvas";
     canvas.setAttribute("aria-hidden", "true");
@@ -91,7 +100,6 @@ export class GarageStage {
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.y = -0.02;
     this.floor.receiveShadow = true;
-    const garage = getModel("environment:garage");
     if (garage) {
       const workshop = garage.clone(true);
       // Local finishes leave the authored materials shared by the fleet untouched.
@@ -162,6 +170,7 @@ export class GarageStage {
     this.active = active;
     cancelAnimationFrame(this.animation);
     this.animation = 0;
+    this.orbitDirty = false;
     if (active) {
       this.resize();
       this.schedule();
@@ -190,18 +199,21 @@ export class GarageStage {
     )
       return;
     if (!this.variant) return;
-    this.drag = { pointerId: event.pointerId, x: event.clientX };
+    this.drag = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      width: Math.max(this.interactionHost.clientWidth, 1),
+    };
     this.interactionHost.setPointerCapture(event.pointerId);
     this.interactionHost.classList.add("is-rotating-car");
   };
 
   private pointerMove = (event: PointerEvent): void => {
     if (!this.drag || event.pointerId !== this.drag.pointerId) return;
-    this.rig.orbit(
-      ((event.clientX - this.drag.x) * 2) / Math.max(this.interactionHost.clientWidth, 1),
-    );
+    this.rig.orbit(((event.clientX - this.drag.x) * 2) / this.drag.width);
     this.drag.x = event.clientX;
-    this.draw(performance.now());
+    this.orbitDirty = true;
+    this.schedule();
   };
 
   private pointerEnd = (event: PointerEvent): void => {
@@ -249,7 +261,16 @@ export class GarageStage {
     this.camera.position.copy(this.rig.position);
     this.camera.lookAt(this.rig.target);
     this.cars.visible = this.screen !== "track";
-    this.lighting.position.x = this.rig.target.x;
+    const lightX = this.rig.target.x;
+    this.lighting.position.x = lightX;
+    if (
+      this.cars.visible !== this.lastCarsVisible ||
+      (this.cars.visible && lightX !== this.lastShadowX)
+    ) {
+      this.lastCarsVisible = this.cars.visible;
+      if (this.cars.visible) this.lastShadowX = lightX;
+      if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.render(this.scene, this.camera);
     this.lastDraw = now;
   }
@@ -257,7 +278,10 @@ export class GarageStage {
   private frame = (now: number): void => {
     this.animation = 0;
     if (!this.active || this.disposed || document.hidden) return;
-    if (now - this.lastDraw >= 1000 / 30) this.draw(now);
+    if (this.orbitDirty || now - this.lastDraw >= 1000 / 30) {
+      this.orbitDirty = false;
+      this.draw(now);
+    }
     this.schedule();
   };
   private schedule(): void {
@@ -266,8 +290,7 @@ export class GarageStage {
       this.active &&
       !this.disposed &&
       !document.hidden &&
-      this.travelling &&
-      !this.motion.matches
+      (this.orbitDirty || (this.travelling && !this.motion.matches))
     )
       this.animation = requestAnimationFrame(this.frame);
   }

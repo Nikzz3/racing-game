@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Net } from "./net";
+import { MAX_STATE_BUFFERED_BYTES, Net } from "./net";
 
 class BrowserSocket extends EventTarget {
   static readonly OPEN = 1;
   static instances: BrowserSocket[] = [];
   readyState = 0;
+  bufferedAmount = 0;
+  sent: string[] = [];
 
   constructor(readonly url: string) {
     super();
@@ -14,7 +16,9 @@ class BrowserSocket extends EventTarget {
   close(): void {
     this.readyState = 2;
   }
-  send(): void {}
+  send(data: string): void {
+    this.sent.push(data);
+  }
   open(): void {
     this.readyState = 1;
     this.dispatchEvent(new Event("open"));
@@ -107,5 +111,32 @@ describe("WebSocket replacement", () => {
     expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ name: "AbortError" }));
     BrowserSocket.instances[1].open();
     await second;
+  });
+});
+
+describe("uplink backpressure", () => {
+  const STATE = { type: "state" as const, x: 1, y: 0, z: 2, rot: 0, speed: 10 };
+
+  it("drops superseded state updates past MAX_STATE_BUFFERED_BYTES while still delivering control messages", async () => {
+    const net = new Net();
+    const connected = net.connect("ws://server");
+    const socket = BrowserSocket.instances[0];
+    socket.open();
+    await connected;
+
+    socket.bufferedAmount = MAX_STATE_BUFFERED_BYTES;
+    net.send(STATE);
+    expect(socket.sent).toHaveLength(1);
+
+    socket.bufferedAmount = MAX_STATE_BUFFERED_BYTES + 1;
+    net.send(STATE);
+    expect(socket.sent).toHaveLength(1);
+
+    net.send({ type: "respawn" });
+    net.send({ type: "leaveRoom" });
+    expect(socket.sent.slice(1).map((raw) => JSON.parse(raw))).toEqual([
+      { type: "respawn" },
+      { type: "leaveRoom" },
+    ]);
   });
 });
