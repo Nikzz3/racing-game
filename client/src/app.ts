@@ -350,6 +350,9 @@ export class RacingApp {
         if (this.view instanceof Game) this.view.onMessage(message);
     }
   }
+  private isReplayStale(revision: number): boolean {
+    return revision !== this.revision || this.joining || this.view instanceof Game;
+  }
   private async openReplay(
     name: string,
     track: TrackSlug,
@@ -357,14 +360,17 @@ export class RacingApp {
     frames: ReplayFrame[],
     variant?: Variant,
     jev?: JevRecording,
+    claimedRevision?: number,
   ): Promise<void> {
     if (this.view instanceof Game || this.joining || frames.length < 2) return;
-    const revision = ++this.revision;
-    this.view?.dispose();
-    this.view = null;
-    const [, { ReplayViewer }] = await Promise.all([this.assets, import("./game/replay")]);
-    if (revision !== this.revision) return;
+    const revision = claimedRevision ?? ++this.revision;
+    if (claimedRevision === undefined) {
+      this.view?.dispose();
+      this.view = null;
+    }
     try {
+      const [, { ReplayViewer }] = await Promise.all([this.assets, import("./game/replay")]);
+      if (this.isReplayStale(revision)) return;
       this.lobby.hide();
       this.view = new ReplayViewer(
         this.root,
@@ -377,6 +383,7 @@ export class RacingApp {
         jev,
       );
     } catch (error) {
+      if (this.isReplayStale(revision)) return;
       console.error("Replay view could not start", error);
       this.returnToLobby();
       this.showError("The replay could not start. Please try again.");
@@ -385,9 +392,29 @@ export class RacingApp {
   /** Replays the bundled Jev Lap in Jev's car, with Jev's decisions alongside. */
   private async openJevLap(): Promise<void> {
     if (this.view instanceof Game || this.joining) return;
-    const { JEV_LAP } = await import("./game/jev-lap");
-    if (JEV_LAP)
-      await this.openReplay("Jev", JEV_TRACK, JEV_LAP.timeMs, JEV_LAP.frames, JEV_VARIANT, JEV_LAP);
+    const revision = ++this.revision;
+    this.view?.dispose();
+    this.view = null;
+    try {
+      const { JEV_LAP } = await import("./game/jev-lap");
+      if (this.isReplayStale(revision)) return;
+      if (JEV_LAP) {
+        await this.openReplay(
+          "Jev",
+          JEV_TRACK,
+          JEV_LAP.timeMs,
+          JEV_LAP.frames,
+          JEV_VARIANT,
+          JEV_LAP,
+          revision,
+        );
+      }
+    } catch (error) {
+      if (this.isReplayStale(revision)) return;
+      console.error("Replay view could not start", error);
+      this.returnToLobby();
+      this.showError("The replay could not start. Please try again.");
+    }
   }
   private showError(message: string, reconnect = false): void {
     this.notice?.remove();

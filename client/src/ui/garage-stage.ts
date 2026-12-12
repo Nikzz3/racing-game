@@ -31,6 +31,7 @@ export class GarageStage {
   private animation = 0;
   private lastDraw = 0;
   private lastShadowX = Number.NaN;
+  private lastCarsVisible = true;
   private travelling = false;
   private orbitDirty = false;
   private drag: { pointerId: number; x: number; width: number } | null = null;
@@ -261,8 +262,12 @@ export class GarageStage {
     this.cars.visible = this.screen !== "track";
     const lightX = this.rig.target.x;
     this.lighting.position.x = lightX;
-    if (this.cars.visible && lightX !== this.lastShadowX) {
-      this.lastShadowX = lightX;
+    if (
+      this.cars.visible !== this.lastCarsVisible ||
+      (this.cars.visible && lightX !== this.lastShadowX)
+    ) {
+      this.lastCarsVisible = this.cars.visible;
+      if (this.cars.visible) this.lastShadowX = lightX;
       if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
     }
     this.renderer.render(this.scene, this.camera);
