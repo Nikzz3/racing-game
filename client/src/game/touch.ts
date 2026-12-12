@@ -88,6 +88,7 @@ class SteerSlider implements Steering {
   private readonly knob = document.createElement("div");
   private readonly pointer = new HeldPointer(this.element);
   private x = 0;
+  private layout: { left: number; halfWidth: number; travel: number } | null = null;
 
   constructor() {
     this.element.className = "touch-steer";
@@ -100,15 +101,34 @@ class SteerSlider implements Steering {
     this.element.addEventListener("pointerdown", this.onDown, { signal });
     this.element.addEventListener("pointermove", this.onMove, { signal });
     for (const type of END_EVENTS) this.element.addEventListener(type, this.onEnd, { signal });
+    window.addEventListener("resize", this.invalidateLayout, { signal });
+  }
+
+  private invalidateLayout = (): void => {
+    this.layout = null;
+  };
+
+  private measure(): { left: number; halfWidth: number; travel: number } | null {
+    const rect = this.element.getBoundingClientRect();
+    const halfWidth = rect.width / 2;
+    if (halfWidth <= 0) return null;
+    const travel = Math.max(0, halfWidth - this.knob.offsetWidth / 2);
+    return { left: rect.left, halfWidth, travel };
   }
 
   private onDown = (event: PointerEvent): void => {
     event.preventDefault();
-    if (this.pointer.claim(event)) this.track(event);
+    if (this.pointer.claim(event)) {
+      this.layout = this.measure();
+      this.track(event);
+    }
   };
 
   private onMove = (event: PointerEvent): void => {
-    if (this.pointer.owns(event)) this.track(event);
+    if (this.pointer.owns(event)) {
+      this.layout ??= this.measure();
+      this.track(event);
+    }
   };
 
   private onEnd = (event: PointerEvent): void => {
@@ -117,17 +137,19 @@ class SteerSlider implements Steering {
 
   release(): void {
     this.pointer.release();
+    this.layout = null;
     this.x = 0;
     this.knob.style.transform = "translate(-50%, -50%)";
   }
 
   private track(event: PointerEvent): void {
-    const rect = this.element.getBoundingClientRect();
-    const halfWidth = rect.width / 2;
-    if (halfWidth <= 0) return;
-    this.x = Math.max(-1, Math.min(1, (event.clientX - rect.left - halfWidth) / halfWidth));
-    const travel = Math.max(0, halfWidth - this.knob.offsetWidth / 2);
-    this.knob.style.transform = `translate(-50%, -50%) translateX(${this.x * travel}px)`;
+    const layout = this.layout;
+    if (!layout) return;
+    this.x = Math.max(
+      -1,
+      Math.min(1, (event.clientX - layout.left - layout.halfWidth) / layout.halfWidth),
+    );
+    this.knob.style.transform = `translate(-50%, -50%) translateX(${this.x * layout.travel}px)`;
   }
 
   value(): number {

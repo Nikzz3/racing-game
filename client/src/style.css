@@ -441,9 +441,6 @@ a {
 .lobby-deck:has(.has-garage-environment) .track-screen {
   background: radial-gradient(ellipse 70% 65% at 50% 45%, #182a4490, #080f19ed);
 }
-.live-track-stage {
-  filter: drop-shadow(0 28px 16px #0009);
-}
 .lobby-deck:has(.has-garage-environment) .settings-screen {
   background:
     linear-gradient(90deg, #080f19fa, #0b1320f2 max(50%, 785px), #0a111b40 85%),
@@ -2141,6 +2138,9 @@ a {
 .race-viewport {
   position: absolute;
   inset: 0;
+  background: #060d19;
+}
+.race-viewport[aria-busy="true"] {
   background:
     url("/favicon.svg") center / 72px auto no-repeat,
     linear-gradient(#0912218c, #060d19dc),
@@ -2163,15 +2163,30 @@ a {
   color: var(--ink);
   text-shadow: 0 2px 6px #020611a8;
 }
+/* Edge-only scrims keep HUD copy legible without alpha-compositing a full-viewport quad
+   over the live WebGL canvas on Retina displays. */
 .hud::before,
-.replay-hud::before {
+.replay-hud::before,
+.hud::after,
+.replay-hud::after {
   content: "";
   position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(#050b16aa, transparent 24%, transparent 70%, #050b16a6),
-    radial-gradient(ellipse 70% 85%, transparent 53%, #07102050);
+  left: 0;
+  right: 0;
+  z-index: -1;
   pointer-events: none;
+}
+.hud::before,
+.replay-hud::before {
+  top: 0;
+  height: min(22vh, 210px);
+  background: linear-gradient(180deg, #050b16aa, transparent);
+}
+.hud::after,
+.replay-hud::after {
+  bottom: 0;
+  height: min(24vh, 220px);
+  background: linear-gradient(0deg, #050b16a6, transparent);
 }
 .hud-panel {
   position: absolute;
@@ -2181,6 +2196,7 @@ a {
   left: 40px;
   width: 230px;
   pointer-events: auto;
+  contain: layout style paint;
 }
 .hud-room {
   font:
@@ -2229,6 +2245,7 @@ a {
   left: 50%;
   transform: translateX(-50%);
   text-align: center;
+  contain: layout style paint;
 }
 .hud-timer-label {
   font:
@@ -2268,6 +2285,7 @@ a {
   right: 40px;
   top: 35px;
   width: 250px;
+  contain: layout style paint;
 }
 .hud-standings h3,
 .race-standings h3 {
@@ -2347,6 +2365,9 @@ a {
   stroke: #fff5;
   stroke-width: 5;
 }
+.speed-dial-fg {
+  will-change: transform;
+}
 .speed-dial-fill {
   stroke: var(--accent);
   stroke-width: 6;
@@ -2357,6 +2378,7 @@ a {
   font-variant-numeric: tabular-nums;
   margin: 8px 7px 0 0;
   text-shadow: 0 3px 5px #000a;
+  will-change: transform;
 }
 .speed-unit {
   font:
@@ -2375,6 +2397,7 @@ a {
   bottom: 70px;
   width: 190px;
   text-align: center;
+  contain: layout style paint;
 }
 .hud-map-plot {
   position: relative;
@@ -2411,11 +2434,13 @@ a {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 1px 3px #0009;
-  transform: translate(
+  transform: translate3d(
     calc((var(--x, 0) + 265) * var(--map-unit) - 50%),
-    calc((var(--z, 0) + 250) * var(--map-unit) - 50%)
+    calc((var(--z, 0) + 250) * var(--map-unit) - 50%),
+    0
   );
   will-change: transform;
+  contain: layout style;
 }
 .hud-map .hud-map-remote {
   width: calc(25 * var(--map-unit));
@@ -2440,6 +2465,7 @@ a {
   display: flex;
   gap: 8px;
   pointer-events: auto;
+  contain: layout style paint;
 }
 .hud-leave,
 .hud-respawn,
@@ -2561,6 +2587,7 @@ a {
   flex-direction: column;
   align-items: center;
   gap: 7px;
+  contain: layout style paint;
 }
 .toast {
   max-width: 90vw;
@@ -2749,6 +2776,7 @@ a {
   padding: 0 0 0 18px;
   border-left: 3px solid var(--accent);
   pointer-events: auto;
+  contain: layout style paint;
 }
 .replay-label {
   font: 10px var(--mono);
@@ -2792,6 +2820,7 @@ a {
   text-shadow: none;
   /* Changes with every decision: keep it off the full-screen overlay layer (see .hud-cur-lap). */
   will-change: transform;
+  contain: layout style paint;
 }
 .jev-panel-head {
   display: flex;
@@ -3009,11 +3038,10 @@ a {
   bottom: var(--touch-edge);
   width: var(--touch-steer-width);
   height: var(--touch-steer-height);
-  background: #11131c88;
+  background: #11131ccc;
   border: 1px solid #d4e7ff6b;
   border-radius: 999px;
   box-shadow: 0 3px 12px #0006;
-  backdrop-filter: blur(10px);
 }
 .touch-steer::before,
 .touch-steer::after {

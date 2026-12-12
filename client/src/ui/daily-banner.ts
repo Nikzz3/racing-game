@@ -46,9 +46,15 @@ export function shareText(challenge: DailyChallenge, timeMs: number): string {
  */
 export class DailyBanner {
   private readonly element = document.createElement("section");
+  private readonly introEl: HTMLElement;
+  private readonly topEl: HTMLElement;
+  private readonly driverEl: HTMLElement;
+  private readonly resultEl: HTMLElement;
   private readonly shareButton: HTMLButtonElement;
   private board: DailyBoard | undefined;
   private driver = "";
+  private lastIntro = "";
+  private lastTop = "";
   private shareReset: ReturnType<typeof setTimeout> | undefined;
 
   constructor(parent: HTMLElement, onRace: () => void) {
@@ -56,6 +62,10 @@ export class DailyBanner {
     this.element.setAttribute("aria-label", "Daily Challenge");
     this.element.hidden = true;
     this.element.innerHTML = `<div class="daily-intro"></div><div class="daily-board"><ol class="daily-top" aria-label="Today's fastest"></ol><p class="daily-standing"><span class="daily-driver"></span><span class="daily-result"></span></p></div><div class="daily-actions"><button type="button" class="daily-share" aria-live="polite">Share</button><button type="button" class="daily-race primary-action" aria-label="Race the Daily">Race the Daily <span>→</span></button></div>`;
+    this.introEl = this.find(".daily-intro");
+    this.topEl = this.find(".daily-top");
+    this.driverEl = this.find(".daily-driver");
+    this.resultEl = this.find(".daily-result");
     this.find(".daily-race").addEventListener("click", onRace);
     this.shareButton = this.find(".daily-share");
     this.shareButton.addEventListener("click", () => void this.share());
@@ -91,22 +101,29 @@ export class DailyBanner {
     this.element.hidden = !board;
     if (!board) return;
     const { challenge, entries } = board;
-    this.find(".daily-intro").innerHTML =
-      `<p class="daily-number">DAILY #${challenge.number}</p><h2 class="daily-track">${html(resolveTrack(challenge.track).name)}</h2><dl class="daily-specs">${spec("Difficulty", DIFFICULTY_LABELS[challenge.difficulty])}${spec("Car", VARIANT_LABELS[challenge.variant])}${spec("Scene", SCENE_LABELS[challenge.scene])}</dl>`;
-    const top = this.find(".daily-top");
-    top.hidden = entries.length === 0;
-    top.innerHTML = entries
+    const intro = `<p class="daily-number">DAILY #${challenge.number}</p><h2 class="daily-track">${html(resolveTrack(challenge.track).name)}</h2><dl class="daily-specs">${spec("Difficulty", DIFFICULTY_LABELS[challenge.difficulty])}${spec("Car", VARIANT_LABELS[challenge.variant])}${spec("Scene", SCENE_LABELS[challenge.scene])}</dl>`;
+    if (intro !== this.lastIntro) {
+      this.lastIntro = intro;
+      this.introEl.innerHTML = intro;
+    }
+    this.topEl.hidden = entries.length === 0;
+    const top = entries
       .slice(0, TOP)
       .map(
         (e, i) =>
           `<li${e.name === this.driver ? ' class="mine"' : ""}><span class="daily-place">${String(i + 1).padStart(2, "0")}</span><span class="daily-name">${html(e.name)}</span><span class="daily-time">${formatMs(e.timeMs)}</span></li>`,
       )
       .join("");
+    if (top !== this.lastTop) {
+      this.lastTop = top;
+      this.topEl.innerHTML = top;
+    }
     const mine = this.standing();
-    this.find(".daily-driver").textContent = this.driver;
-    this.find(".daily-result").textContent = mine
+    if (this.driverEl.textContent !== this.driver) this.driverEl.textContent = this.driver;
+    const result = mine
       ? `P${mine.place} of ${entries.length} · ${formatMs(mine.timeMs)}`
       : "No time yet today";
+    if (this.resultEl.textContent !== result) this.resultEl.textContent = result;
     this.shareButton.disabled = !mine;
   }
 

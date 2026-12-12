@@ -5,12 +5,12 @@ import { medalBadge } from "./medal-art";
 /** How long an award stays up; its CSS fade-out ends here. */
 export const AWARD_MS = 4200;
 
-/** The celebration grows with the tier: more confetti, flung further. */
+/** The celebration grows with the tier: more confetti, flung further (capped at 20 for GPU perf). */
 const BURST: Record<Medal, { count: number; reach: number }> = {
-  bronze: { count: 14, reach: 0.7 },
-  silver: { count: 22, reach: 0.85 },
-  gold: { count: 32, reach: 1 },
-  author: { count: 48, reach: 1.25 },
+  bronze: { count: 10, reach: 0.7 },
+  silver: { count: 14, reach: 0.85 },
+  gold: { count: 17, reach: 1 },
+  author: { count: 20, reach: 1.25 },
 };
 
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
