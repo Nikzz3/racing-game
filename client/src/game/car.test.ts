@@ -137,4 +137,106 @@ describe("createCarMesh fitting", () => {
       vi.mocked(renderQuality).mockRestore();
     }
   });
+
+  it("casts shadows only from exterior bodywork shells, skipping wheels, glass, optics, trim, and tiny accents", () => {
+    const source = new THREE.Group();
+    const shell = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 1, 4, 4, 4, 4),
+      new THREE.MeshStandardMaterial({ name: "race Paint" }),
+    );
+    shell.name = "shell";
+    shell.userData.authored_bodywork = true;
+
+    const secondaryShell = new THREE.Mesh(
+      new THREE.BoxGeometry(1.8, 0.5, 2, 2, 2, 2),
+      new THREE.MeshStandardMaterial({ name: "race TrimBody" }),
+    );
+    secondaryShell.name = "secondary-shell";
+    secondaryShell.userData.authored_bodywork = true;
+
+    const tinyAccent = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.1, 0.1),
+      new THREE.MeshStandardMaterial({ name: "race Bolt" }),
+    );
+    tinyAccent.name = "tiny-accent";
+    tinyAccent.userData.authored_bodywork = true;
+
+    const glass = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.6, 1.5, 4, 4, 4),
+      new THREE.MeshStandardMaterial({ name: "race Glass" }),
+    );
+    glass.name = "glass";
+    glass.userData.authored_bodywork = true;
+
+    const optics = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, 0.2, 0.2, 4, 4, 4),
+      new THREE.MeshStandardMaterial({ name: "race Optics" }),
+    );
+    optics.name = "optics";
+    optics.userData.authored_bodywork = true;
+
+    const interior = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 0.7, 2, 4, 4, 4),
+      new THREE.MeshStandardMaterial({ name: "race Interior" }),
+    );
+    interior.name = "interior";
+
+    const wheelPivot = new THREE.Group();
+    wheelPivot.name = "wheel_front_left";
+    const wheelMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.3, 0.6, 0.6, 4, 4, 4),
+      new THREE.MeshStandardMaterial({ name: "race Wheel" }),
+    );
+    wheelMesh.name = "wheel-mesh";
+    wheelMesh.userData.authored_bodywork = true;
+    wheelPivot.add(wheelMesh);
+
+    source.add(shell, secondaryShell, tinyAccent, glass, optics, interior, wheelPivot);
+    vi.mocked(getModel).mockReturnValue(source);
+    try {
+      const car = createCarMesh("s1", undefined, "race");
+      const castOf = (name: string) => (car.getObjectByName(name) as THREE.Mesh).castShadow;
+      expect(castOf("shell")).toBe(true);
+      expect(castOf("secondary-shell")).toBe(true);
+      expect(castOf("tiny-accent")).toBe(false);
+      expect(castOf("glass")).toBe(false);
+      expect(castOf("optics")).toBe(false);
+      expect(castOf("interior")).toBe(false);
+      expect(castOf("wheel-mesh")).toBe(false);
+    } finally {
+      vi.mocked(getModel).mockReset().mockReturnValue(null);
+    }
+  });
+
+  it("falls back to casting shadows only from the largest non-wheel mesh when authored_bodywork is absent", () => {
+    const source = new THREE.Group();
+    const chassis = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 1, 4, 3, 3, 3),
+      new THREE.MeshStandardMaterial(),
+    );
+    chassis.name = "chassis";
+    const spoiler = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.1, 0.3),
+      new THREE.MeshStandardMaterial(),
+    );
+    spoiler.name = "spoiler";
+    const wheelPivot = new THREE.Group();
+    wheelPivot.name = "wheel_rear_right";
+    const wheel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 0.6, 0.6, 4, 4, 4),
+      new THREE.MeshStandardMaterial(),
+    );
+    wheel.name = "wheel";
+    wheelPivot.add(wheel);
+    source.add(chassis, spoiler, wheelPivot);
+    vi.mocked(getModel).mockReturnValue(source);
+    try {
+      const car = createCarMesh("s2", undefined, "taxi");
+      expect((car.getObjectByName("chassis") as THREE.Mesh).castShadow).toBe(true);
+      expect((car.getObjectByName("spoiler") as THREE.Mesh).castShadow).toBe(false);
+      expect((car.getObjectByName("wheel") as THREE.Mesh).castShadow).toBe(false);
+    } finally {
+      vi.mocked(getModel).mockReset().mockReturnValue(null);
+    }
+  });
 });

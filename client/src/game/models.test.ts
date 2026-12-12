@@ -165,3 +165,77 @@ it("preserves non-white material tint on a single untextured vertex-colored natu
   expect(mat.vertexColors).toBe(true);
   expect(mat.color.getHex()).toBe(0x336699);
 });
+
+it("quantizes roughness and metalness in 0.25 steps for untextured car trim while keeping bodywork and headlights untouched", () => {
+  const root = new THREE.Group();
+  const car = new THREE.Group();
+  car.name = "car:quantize-fixture";
+  const trimA = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.65, metalness: 0.0 }),
+  );
+  const trimB = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x881111, roughness: 0.8, metalness: 0.05 }),
+  );
+  trimB.position.x = 1;
+  const bodyA = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x336699, roughness: 0.65, metalness: 0.0 }),
+  );
+  bodyA.userData.authored_bodywork = true;
+  const bodyB = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x4477aa, roughness: 0.8, metalness: 0.0 }),
+  );
+  bodyB.userData.authored_bodywork = true;
+  const headlight = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0xffeecc, roughness: 0.65, metalness: 0.0 }),
+  );
+  headlight.name = "Warm_headlights_fixture";
+  car.add(trimA, trimB, bodyA, bodyB, headlight);
+  root.add(car);
+  registerLibrary(root);
+
+  const registered = getModel("car:quantize-fixture")!;
+  const meshes = meshesOf(registered);
+  // trimA + trimB merge into 1 quantized batch; bodyA, bodyB, and headlight stay separate.
+  expect(meshes).toHaveLength(4);
+  const mergedTrim = meshes.find(
+    (mesh) => (mesh.material as THREE.MeshStandardMaterial).vertexColors,
+  )!;
+  expect(mergedTrim).toBeDefined();
+  const mat = mergedTrim.material as THREE.MeshStandardMaterial;
+  expect(mat.roughness).toBe(0.75);
+  expect(mat.metalness).toBe(0);
+});
+
+it("batches untextured static prop surfaces across roughness differences into one Lambert mesh", () => {
+  const root = new THREE.Group();
+  const barrier = new THREE.Group();
+  barrier.name = "prop:barrier-fixture";
+  const stripe = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 0.2, 1),
+    new THREE.MeshStandardMaterial({ color: 0xd91f0e, roughness: 0.55, metalness: 0 }),
+  );
+  stripe.position.y = 0.7;
+  const concrete = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.9, 1),
+    new THREE.MeshStandardMaterial({ color: 0xe8e0c2, roughness: 0.65, metalness: 0 }),
+  );
+  barrier.add(stripe, concrete);
+  root.add(barrier);
+  const originalBounds = new THREE.Box3().setFromObject(barrier, true);
+  registerLibrary(root);
+
+  const registered = getModel("prop:barrier-fixture")!;
+  const meshes = meshesOf(registered);
+  expect(meshes).toHaveLength(1);
+  const bounds = new THREE.Box3().setFromObject(registered, true);
+  expect(bounds.min.distanceTo(originalBounds.min)).toBeLessThan(1e-6);
+  expect(bounds.max.distanceTo(originalBounds.max)).toBeLessThan(1e-6);
+  const mat = meshes[0].material as THREE.MeshLambertMaterial;
+  expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
+  expect(mat.vertexColors).toBe(true);
+});

@@ -48,7 +48,7 @@ export function registerLibrary(root: THREE.Group): void {
       mergeCarBody(group);
     } else {
       group.updateMatrixWorld(true);
-      if (name.startsWith("nature:")) batchNatureSurfaces(group);
+      if (name.startsWith("nature:") || name.startsWith("prop:")) batchStaticSurfaces(group);
     }
     library.set(name, group);
   });
@@ -171,15 +171,30 @@ function sharedNatureMaterial(
   return material;
 }
 
-/** Nature is static. Bake diffuse tints into linear vertex colors so equivalent
- * surfaces share one draw per spatial batch, in both the color and shadow passes.
- * Static untextured nature switches to shared MeshLambertMaterial, skipping PBR IBL
- * on hundreds of scattered trees, rocks and grass clumps. */
-function batchNatureSurfaces(model: THREE.Group): void {
+function lambertBatchKey(material: THREE.MeshStandardMaterial): string {
+  return [
+    "lambert",
+    material.emissive.getHex(),
+    material.emissiveIntensity,
+    material.opacity,
+    material.alphaTest,
+    material.side,
+    material.flatShading,
+  ].join(",");
+}
+
+/** Static world models (nature and track props) bake diffuse tints into linear vertex colors
+ * so equivalent surfaces share one draw per spatial batch, in both the color and shadow passes.
+ * Untextured static surfaces switch to shared MeshLambertMaterial, skipping PBR IBL on
+ * hundreds of scattered trees, rocks, grass clumps, barriers, and grandstands. */
+function batchStaticSurfaces(model: THREE.Group): void {
   const batches = new Map<string, BatchableMesh[]>();
   model.traverseVisible((part) => {
     if (!isBatchable(part)) return;
-    const key = `${materialBatchKey(part.material)}|${geometryLayoutKey(part.geometry)}`;
+    const matKey = isUntextured(part.material)
+      ? lambertBatchKey(part.material)
+      : materialBatchKey(part.material);
+    const key = `${matKey}|${geometryLayoutKey(part.geometry)}`;
     const batch = batches.get(key);
     if (batch) batch.push(part);
     else batches.set(key, [part]);
@@ -232,15 +247,24 @@ function isHeadlight(part: THREE.Object3D): boolean {
   );
 }
 
+function quantizePbrChannel(value: number): number {
+  return Math.round(value * 4) / 4;
+}
+
 function sharedCarVertexColorMaterial(
   source: THREE.MeshStandardMaterial,
+  quantizePbr = false,
 ): THREE.MeshStandardMaterial {
-  const key = materialBatchKey(source);
+  const key = `${quantizePbr ? "q" : "e"}|${materialBatchKey(source, quantizePbr)}`;
   const cached = carBatchedMaterials.get(key);
   if (cached) return cached;
   const material = source.clone();
   material.color.set(0xffffff);
   material.vertexColors = true;
+  if (quantizePbr) {
+    material.roughness = quantizePbrChannel(source.roughness);
+    material.metalness = quantizePbrChannel(source.metalness);
+  }
   carBatchedMaterials.set(key, material);
   return material;
 }
@@ -326,18 +350,24 @@ function mergeCarWheels(car: THREE.Group): void {
  * per shared surface (with untextured opaque parts vertex-color batched by shading inputs).
  * Coachwork keeps its tag and headlight assemblies keep their name. */
 function mergeCarBody(car: THREE.Group): void {
-  const batches = new Map<string, { parts: BatchableMesh[]; bakeColor: boolean }>();
+  const batches = new Map<
+    string,
+    { parts: BatchableMesh[]; bakeColor: boolean; quantizeTrim: boolean }
+  >();
   car.traverseVisible((part) => {
     if (!isBatchable(part) || insideWheel(part)) return;
+    const bodywork = isBodywork(part);
+    const headlight = isHeadlight(part);
     const bakeColor = isUntextured(part.material) && !isSpecialCarMaterial(part.material);
+    const quantizeTrim = bakeColor && !bodywork && !headlight;
     const key = bakeColor
-      ? `vc|${materialBatchKey(part.material)}|${geometryLayoutKey(part.geometry)}|${isBodywork(part)}|${isHeadlight(part)}`
-      : `mat|${part.material.uuid}|${geometryLayoutKey(part.geometry)}|${isBodywork(part)}|${isHeadlight(part)}`;
+      ? `vc|${quantizeTrim ? "q" : "e"}|${materialBatchKey(part.material, quantizeTrim)}|${geometryLayoutKey(part.geometry)}|${bodywork}|${headlight}`
+      : `mat|${part.material.uuid}|${geometryLayoutKey(part.geometry)}|${bodywork}|${headlight}`;
     const batch = batches.get(key);
     if (batch) batch.parts.push(part);
-    else batches.set(key, { parts: [part], bakeColor });
+    else batches.set(key, { parts: [part], bakeColor, quantizeTrim });
   });
-  for (const { parts, bakeColor } of batches.values()) {
+  for (const { parts, bakeColor, quantizeTrim } of batches.values()) {
     if (parts.length < 2) continue;
     const geometries = parts.map((part) => {
       const geometry = dequantizeClone(part.geometry).applyMatrix4(part.matrixWorld);
@@ -349,7 +379,7 @@ function mergeCarBody(car: THREE.Group): void {
     for (const source of geometries) source.dispose();
     if (!geometry) continue;
     const material = bakeColor
-      ? sharedCarVertexColorMaterial(parts[0].material)
+      ? sharedCarVertexColorMaterial(parts[0].material, quantizeTrim)
       : parts[0].material;
     const mesh = new THREE.Mesh(geometry, material);
     const headlightTag = isHeadlight(parts[0]) ? "Warm_headlights:" : "";
@@ -388,11 +418,13 @@ function isBatchable(part: THREE.Object3D): part is BatchableMesh {
 
 /** The shading inputs that must match for two surfaces to share a material.
  * The diffuse colour is deliberately absent: it is baked into vertex colours. */
-function materialBatchKey(material: THREE.MeshStandardMaterial): string {
+function materialBatchKey(material: THREE.MeshStandardMaterial, quantizePbr = false): string {
   const clearcoat = material instanceof THREE.MeshPhysicalMaterial ? material.clearcoat : 0;
+  const roughness = quantizePbr ? quantizePbrChannel(material.roughness) : material.roughness;
+  const metalness = quantizePbr ? quantizePbrChannel(material.metalness) : material.metalness;
   return [
-    material.roughness,
-    material.metalness,
+    roughness,
+    metalness,
     clearcoat,
     material.emissive.getHex(),
     material.emissiveIntensity,

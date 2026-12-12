@@ -104,7 +104,7 @@ describe("Blender asset integration", () => {
     };
     visit(getModel("car:race-future")!);
     expect(surfaces.length).toBeGreaterThan(5);
-    expect(surfaces.length).toBeLessThanOrEqual(16);
+    expect(surfaces.length).toBeLessThanOrEqual(13);
 
     for (const variant of ["race", "race-future"] as const) {
       let wheelDraws = 0;
@@ -120,6 +120,47 @@ describe("Blender asset integration", () => {
       expect(wheelDraws).toBe(4);
     }
   });
+
+  it.each([
+    ["prop:grandstand", 1_500, 2_200],
+    ["prop:barrier", 60, 110],
+  ] as const)(
+    "simplifies and batches %s into one Lambert mesh within its triangle budget",
+    (key, minTris, maxTris) => {
+      const meshes: THREE.Mesh[] = [];
+      getModel(key)!.traverse((part) => {
+        if (part instanceof THREE.Mesh) meshes.push(part);
+      });
+      expect(meshes).toHaveLength(1);
+      expect(meshes[0].material).toBeInstanceOf(THREE.MeshLambertMaterial);
+      const triangles = meshes[0].geometry.index!.count / 3;
+      expect(triangles).toBeGreaterThanOrEqual(minTris);
+      expect(triangles).toBeLessThanOrEqual(maxTris);
+    },
+  );
+
+  it.each(CAR_VARIANTS)(
+    "casts shadows from only 1-2 exterior bodywork shells on %s, skipping wheels and trim",
+    (variant) => {
+      const car = createCarMesh("shadow-test", undefined, variant);
+      const casters: THREE.Mesh[] = [];
+      car.traverse((part) => {
+        if (!(part instanceof THREE.Mesh) || !part.castShadow) return;
+        casters.push(part);
+        let inWheel = false;
+        for (let node: THREE.Object3D | null = part; node; node = node.parent) {
+          if (node.name.startsWith("wheel_")) inWheel = true;
+        }
+        expect(inWheel, `${variant} wheel mesh ${part.name} should not cast shadows`).toBe(false);
+        expect(
+          Boolean(part.userData.authored_bodywork || part.parent?.userData.authored_bodywork),
+          `${variant} non-bodywork mesh ${part.name} should not cast shadows`,
+        ).toBe(true);
+      });
+      expect(casters.length).toBeGreaterThanOrEqual(1);
+      expect(casters.length).toBeLessThanOrEqual(2);
+    },
+  );
 
   it("shares one MeshLambertMaterial across static untextured tree models", () => {
     const mats = [

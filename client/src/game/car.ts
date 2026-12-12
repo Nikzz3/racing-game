@@ -238,6 +238,39 @@ export function resolveVariant(id: string, variant?: Variant): Variant {
   return variant ?? CAR_VARIANTS[hashString(id) % CAR_VARIANTS.length];
 }
 
+function insideWheel(part: THREE.Object3D): boolean {
+  for (let node: THREE.Object3D | null = part; node; node = node.parent) {
+    if (node.name.startsWith("wheel_")) return true;
+  }
+  return false;
+}
+
+function isBodywork(part: THREE.Object3D): boolean {
+  return Boolean(part.userData.authored_bodywork || part.parent?.userData.authored_bodywork);
+}
+
+function isExteriorShadowMaterial(material: THREE.Material): boolean {
+  if (material.transparent) return false;
+  if (!(material instanceof THREE.MeshStandardMaterial)) return true;
+  if (/ (Glass|WindowGlassMat)$/.test(material.name)) return false;
+  if (
+    material.name.endsWith(" Optics") ||
+    /Brakelight|StopLightRed|Signallight/.test(material.name)
+  )
+    return false;
+  if (material.emissive.getHex() !== 0 && material.emissiveIntensity !== 0) return false;
+  return true;
+}
+
+function meshTriangleCount(mesh: THREE.Mesh): number {
+  const count = mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position")?.count ?? 0;
+  return count / 3;
+}
+
+// Keep shadow casting on the 1–2 primary exterior bodywork shells; tiny accent sub-meshes
+// (bolts, trim badges) below this fraction of the main shell skip the shadow pass.
+const MIN_SHADOW_SHELL_RATIO = 0.15;
+
 export function createCarMesh(
   id: string,
   name?: string,
@@ -253,23 +286,47 @@ export function createCarMesh(
     body.scale.setScalar(scale);
     body.position.y = lift;
     const wheels: THREE.Object3D[] = [];
+    const bodyworkCasters: THREE.Mesh[] = [];
+    const fallbackCasters: THREE.Mesh[] = [];
     body.traverse((part) => {
       if (part instanceof THREE.Mesh) {
         const front = part.name.includes("Warm_headlights");
         part.material = Array.isArray(part.material)
           ? part.material.map((m) => carFinish(m, front))
           : carFinish(part.material, front);
-        const transparent = Array.isArray(part.material)
-          ? part.material.every((m) => m.transparent)
-          : part.material.transparent;
-        part.castShadow = !transparent;
+        part.castShadow = false;
         part.receiveShadow = true;
+        const eligible = Array.isArray(part.material)
+          ? part.material.some(isExteriorShadowMaterial)
+          : isExteriorShadowMaterial(part.material);
+        if (eligible && !insideWheel(part)) {
+          if (isBodywork(part)) bodyworkCasters.push(part);
+          else fallbackCasters.push(part);
+        }
       }
       if (part.name.startsWith("wheel_") && !(part instanceof THREE.Mesh)) {
         part.rotation.order = "YXZ";
         wheels.push(part);
       }
     });
+    if (bodyworkCasters.length > 0) {
+      const maxTris = Math.max(...bodyworkCasters.map(meshTriangleCount));
+      const minTris = maxTris * MIN_SHADOW_SHELL_RATIO;
+      for (const mesh of bodyworkCasters) {
+        if (meshTriangleCount(mesh) >= minTris) mesh.castShadow = true;
+      }
+    } else if (fallbackCasters.length > 0) {
+      let largest = fallbackCasters[0];
+      let largestTris = meshTriangleCount(largest);
+      for (let i = 1; i < fallbackCasters.length; i++) {
+        const tris = meshTriangleCount(fallbackCasters[i]);
+        if (tris > largestTris) {
+          largest = fallbackCasters[i];
+          largestTris = tris;
+        }
+      }
+      largest.castShadow = true;
+    }
     car.userData.parts = {
       wheels,
       fronts: wheels.filter((w) => w.name.includes("front")),

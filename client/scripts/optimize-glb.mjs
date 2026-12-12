@@ -6,9 +6,10 @@
 // 2. UV sets on primitives whose material has no texture and unreferenced textures are dropped.
 // 3. Opaque materials on closed geometry switch to single-sided (backface-culled), keeping
 //    transparent materials and foliage/banner surfaces double-sided.
-// 4. Over-dense meshes (broadleaf trees, high-poly cars, miniature previews, and heavy garage
-//    props) are simplified with meshoptimizer while keeping silhouettes, wheel contact bounds,
-//    headlights, garage floor/walls, and preview asphalt decks intact.
+// 4. Over-dense meshes (broadleaf trees, high-poly cars, miniature previews, heavy garage
+//    props, and over-beveled track props) are simplified with meshoptimizer while keeping
+//    silhouettes, wheel contact bounds, headlights, garage floor/walls, and preview asphalt
+//    decks intact.
 // 5. Textures are capped at 1024px (512px for metallic/roughness maps) and encoded as WebP
 //    (EXT_texture_webp) to cut download size and GPU VRAM.
 // 6. Identical vertex/index buffers, meshes and images are deduplicated.
@@ -64,6 +65,13 @@ const GARAGE_SIMPLIFY_ABOVE = 35_000;
 const GARAGE_TARGET_TRIANGLES = 20_000;
 const GARAGE_MAX_ERROR = 0.02;
 const GARAGE_MIN_PRIMITIVE_TRIANGLES = 500;
+
+// Heavy instanced props whose multi-segment Blender bevels inflate draw cost; keep small
+// structural/accent primitives (grandstand stands/roof/frame, barrier stripe) untouched.
+const PROP_SIMPLIFY_BUDGETS = new Map([
+  ["prop:grandstand", { above: 2_400, target: 1_900, minPrimitive: 250, maxError: 0.05 }],
+  ["prop:barrier", { above: 120, target: 84, minPrimitive: 100, maxError: 0.05 }],
+]);
 
 // Keep double-sided rendering on foliage (including one-sided grass cards),
 // matching tree bark (so trees batch into one draw), banners, and transparent surfaces.
@@ -192,17 +200,24 @@ function isFlatShaded(primitive) {
 }
 
 function simplifyFlatShaded(primitive, ratio, error = NATURE_MAX_ERROR) {
+  const posAttr = primitive.getAttribute("POSITION");
+  const isQuantizedPos = posAttr.getNormalized() && posAttr.getArray() instanceof Int16Array;
   primitive.setAttribute("NORMAL", null);
   weldPrimitive(primitive);
   simplifyPrimitive(primitive, {
     simplifier: MeshoptSimplifier,
     ratio,
     error,
+    lockBorder: false,
   });
   const indices = primitive.getIndices().getArray();
   const source = primitive.getAttribute("POSITION").getArray();
-  const positions = new Float32Array(indices.length * 3);
-  const normals = new Float32Array(indices.length * 3);
+  const positions = isQuantizedPos
+    ? new Int16Array(indices.length * 3)
+    : new Float32Array(indices.length * 3);
+  const normals = isQuantizedPos
+    ? new Int16Array(indices.length * 3)
+    : new Float32Array(indices.length * 3);
   for (let corner = 0; corner < indices.length; corner++) {
     positions.set(source.subarray(indices[corner] * 3, indices[corner] * 3 + 3), corner * 3);
   }
@@ -211,10 +226,14 @@ function simplifyFlatShaded(primitive, ratio, error = NATURE_MAX_ERROR) {
     const [ux, uy, uz, vx, vy, vz] = [bx - ax, by - ay, bz - az, cx - ax, cy - ay, cz - az];
     const normal = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
     const length = Math.hypot(...normal);
-    for (let corner = 0; corner < 9; corner += 3)
-      normals.set(length > 0 ? normal.map((n) => n / length) : [0, 1, 0], face + corner);
+    const unit = length > 0 ? normal.map((n) => n / length) : [0, 1, 0];
+    const encoded = isQuantizedPos
+      ? unit.map((n) => Math.max(-32767, Math.min(32767, Math.round(n * 32767))))
+      : unit;
+    for (let corner = 0; corner < 9; corner += 3) normals.set(encoded, face + corner);
   }
-  const accessor = (array) => document.createAccessor().setType("VEC3").setArray(array);
+  const accessor = (array) =>
+    document.createAccessor().setType("VEC3").setArray(array).setNormalized(isQuantizedPos);
   primitive
     .setIndices(null)
     .setAttribute("POSITION", accessor(positions))
@@ -445,6 +464,47 @@ for (const model of root.listNodes()) {
     }
   }
   const after = entries.reduce((sum, entry) => sum + triangleCount(entry.mesh), 0);
+  console.log(
+    `simplify: ${model.getName()} ${triangles.toLocaleString("en")} -> ` +
+      `${after.toLocaleString("en")} triangles.`,
+  );
+}
+
+// 5. Heavy instanced track props (grandstands, barriers): collapse multi-segment bevels while
+//    preserving clean architectural silhouettes and keeping small structural primitives intact.
+for (const model of root.listNodes()) {
+  const budget = PROP_SIMPLIFY_BUDGETS.get(model.getName());
+  if (!budget) continue;
+  const meshes = new Set();
+  model.traverse((node) => node.getMesh() && meshes.add(node.getMesh()));
+  const triangles = [...meshes].reduce((sum, mesh) => sum + triangleCount(mesh), 0);
+  if (triangles <= budget.above) continue;
+  let fixedTriangles = 0;
+  for (const mesh of meshes) {
+    for (const primitive of mesh.listPrimitives()) {
+      const count = primitiveTriangles(primitive);
+      if (count <= budget.minPrimitive) fixedTriangles += count;
+    }
+  }
+  const reducible = Math.max(1, triangles - fixedTriangles);
+  const ratio = Math.min(1, Math.max(0.08, (budget.target - fixedTriangles) / reducible));
+  for (const mesh of meshes) {
+    if (simplifiedMeshes.has(mesh)) continue;
+    simplifiedMeshes.add(mesh);
+    for (const primitive of mesh.listPrimitives()) {
+      if (primitiveTriangles(primitive) <= budget.minPrimitive) continue;
+      if (
+        primitive.getMode() === Primitive.Mode.TRIANGLES &&
+        primitive.listSemantics().sort().join() === "NORMAL,POSITION" &&
+        primitive.listTargets().length === 0
+      ) {
+        simplifyFlatShaded(primitive, ratio, budget.maxError);
+      } else {
+        simplifySmooth(primitive, ratio, budget.maxError, false);
+      }
+    }
+  }
+  const after = [...meshes].reduce((sum, mesh) => sum + triangleCount(mesh), 0);
   console.log(
     `simplify: ${model.getName()} ${triangles.toLocaleString("en")} -> ` +
       `${after.toLocaleString("en")} triangles.`,
