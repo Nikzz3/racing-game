@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="304" viewBox="0 0 400 304">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#009ba9"/>
+      <stop offset=".53" stop-color="#58ded0"/>
+      <stop offset="1" stop-color="#fff0ac"/>
+    </linearGradient>
+    <linearGradient id="road" x2=".2" y2="1">
+      <stop stop-color="#89c8c0"/>
+      <stop offset=".36" stop-color="#325372"/>
+      <stop offset="1" stop-color="#101e38"/>
+    </linearGradient>
+    <path id="fir" d="M0 0l-8 27 4-1-10 21 7-2-12 22 17-3v8h4v-8l17 3L7 45l7 2L4 26l4 1Z"/>
+    <path id="curb" d="M125 142c122 1 192 4 132 32-57 27 31 71 150 130h61C305 231 216 203 264 176c60-34-5-34-139-34Z"/>
+    <clipPath id="stripes"><use href="#curb"/></clipPath>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h400v146H0z"/>
+  <circle fill="#fffac3" cx="156" cy="89" r="44"/>
+  <path fill="#e0fff1" opacity=".72" d="M0 28l86 14-60-1 82 13-108-6zm400-13-88 20 33-2-103 21 158-23zM72 54l73 11-48-4zm135 16 94-13-48 10z"/>
+  <path fill="none" stroke="#19667a" stroke-width="2.5" d="M198 38l10 2 8-6m8 12 7 1 5-5"/>
+  <path fill="#67bdb5" d="M0 112l60-25 13 3 34-19 41 38 31-18 7 3 42-27 13 6 51-33 108 69v31H0Z"/>
+  <path fill="#d6f8d3" d="M107 71l41 38-24-10-6-8-6 4-9-11-13 5zm121-4-21 23 18-10-4 13 16-18 4-2z"/>
+  <path fill="#298e96" d="M0 56l47 5 43 31 28 8 53 28H0zm400 0-69-26-49 41-18-5-54 42-59 23h249Z"/>
+  <path fill="#77d8c6" d="M331 30l-37 57 8-20-32 36 18-30-27 19 21-21zm-67 36-54 42 34-15-6 9 35-32zM47 61l43 31 28 8 53 28-76-23-39-27 11 3z"/>
+  <path fill="#16627b" d="M400 69l-42 6-31 26-67 12-47 19h187ZM0 66l45 23 32 25 44 11 23 9H0Z"/>
+  <path fill="#6fedda" d="M0 129h400v71H0z"/>
+  <path fill="#fffdba" d="M108 129h93l-44 4 36 2-71 2 34-3-21-2zm21 12 29-2 23 2zM15 155l103-9-80 12z"/>
+  <path fill="#114958" d="M400 75l-83 45-126 17 26 10 183 40Z"/>
+  <g fill="#114958">
+    <use href="#fir" transform="translate(311 68) scale(.85)"/>
+    <use href="#fir" transform="translate(289 91) scale(.5)"/>
+    <use href="#fir" transform="translate(261 106) scale(.38)"/>
+    <use href="#fir" transform="translate(247 111) scale(.26)"/>
+  </g>
+  <path fill="#0b273e" d="M400 87l-76 33-17 25-104 40L0 193v111h400zM0 145l93 30v24H0z"/>
+  <g fill="#0b273e">
+    <use href="#fir" transform="translate(383 -27) scale(2.35)"/>
+    <use href="#fir" transform="translate(341 36) scale(1.55)"/>
+    <use href="#fir" transform="translate(319 81) scale(.95)"/>
+    <use href="#fir" transform="translate(283 95) scale(.83)"/>
+    <use href="#fir" transform="translate(4 64) scale(2.3)"/>
+    <use href="#fir" transform="translate(40 108) scale(1.47)"/>
+    <use href="#fir" transform="translate(72 136) scale(.81)"/>
+  </g>
+  <path fill="#2bada1" d="M400 136l-111 15-87 45 198-28zm-400 45 238-26L0 222Z"/>
+  <path fill="url(#road)" d="M109 142c78 3 162 5 79 22C96 183 20 206-75 304h543C305 231 216 203 264 176c60-34-5-34-155-34Z"/>
+  <path fill="#fff9d7" d="M109 142c78 3 162 5 79 22C96 183 20 206-75 304h26C23 219 111 183 196 165c79-17 7-21-87-23Z"/>
+  <use href="#curb" fill="#fff9d7"/>
+  <path fill="#ff633c" clip-path="url(#stripes)" d="M309 162l-23 9-33-5 39-7zM203 179l85 2-3 11-82-2zm18 36 67-11 28 15-73 14zm59 55 115-28 2 37-69 25z"/>
+  <path fill="#fff9d7" d="m234 151 14 3-3 1-13-3zm9 9-14 5h-7l17-5zm-37 13-21 12-10 1 24-13zm-55 32 12-1-22 44-26 7z"/>
+  <path fill="#102c43" d="M0 195q118-32 196-40-114 21-196 52zM27 195l10-3v23l-10 3zm70-21 6-1v16l-6 2zm46-10 4-1v11l-4 1z"/>
+  <path fill="none" stroke="#d6ffef" stroke-width="2" d="M0 195q118-32 196-40"/>
+</svg>

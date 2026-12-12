@@ -44,6 +44,13 @@ const TUNING: Record<Difficulty, SurfaceTuning> = {
     grassFriction: 10,
   },
 };
+
+/** Peak road speed, limited by the cap or the point where drag matches the engine. */
+export function topSpeed(difficulty: Difficulty): number {
+  const { maxSpeed, engineAccel } = TUNING[difficulty];
+  return Math.min(maxSpeed, Math.sqrt(engineAccel / DRAG));
+}
+
 const REVERSE_MAX_SPEED = 14;
 const COAST_DECEL = 5;
 const GRASS_DECEL = 110;
@@ -75,6 +82,7 @@ export class CarPhysics {
   private readonly previousPose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private readonly renderPose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private readonly tuning: SurfaceTuning;
+  readonly topSpeed: number;
   /** The centerline sample nearest (x, z), kept because a step's surface check
    * usually asks about the position the previous step's barrier check left. */
   private readonly nearest = { x: Number.NaN, z: Number.NaN, index: 0, dist: 0 };
@@ -84,6 +92,7 @@ export class CarPhysics {
     private readonly samples: TrackSample[],
   ) {
     this.tuning = TUNING[difficulty];
+    this.topSpeed = topSpeed(difficulty);
   }
 
   spawnAtSample(index: number, lateralOffset: number): void {
@@ -110,11 +119,6 @@ export class CarPhysics {
   /** Seconds of frame time not yet simulated: the physical state trails the latest frame by this. */
   get backlog(): number {
     return this.stepAccumulator;
-  }
-
-  /** The fastest the car goes on the road: its top speed, or where drag outpulls the engine. */
-  get topSpeed(): number {
-    return Math.min(this.tuning.maxSpeed, Math.sqrt(this.tuning.engineAccel / DRAG));
   }
 
   /**

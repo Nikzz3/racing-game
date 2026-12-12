@@ -7,7 +7,7 @@ import {
   type ServerMessage,
   variantUnlocked,
 } from "@racing/shared";
-import { expect, test } from "../fixtures/players";
+import { expect, expectInitialStandings, test } from "../fixtures/players";
 
 const PLAYER_A = "Daily Alpha";
 const PLAYER_B = "Daily Bravo";
@@ -65,10 +65,8 @@ test("two drivers race the Daily from the Garage in one shared Daily Room", asyn
   }
 
   for (const page of [playerA, playerB]) {
+    await expectInitialStandings(page, PLAYER_A, PLAYER_B);
     await expect(page.locator(".hud-room")).toHaveText(`Daily #${challenge.number}`);
-    const standings = page.locator(".hud-standings tbody");
-    await expect(standings).toContainText(PLAYER_A);
-    await expect(standings).toContainText(PLAYER_B);
     // Each driver's own car and the other's both render as the Daily's forced Variant.
     await expect
       .poll(() => variants(page), { timeout: 15_000 })
