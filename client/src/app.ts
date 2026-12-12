@@ -1,4 +1,6 @@
 import {
+  DEFAULT_DIFFICULTY,
+  DEFAULT_TRACK_SLUG,
   JEV_TRACK,
   JEV_VARIANT,
   type ClientMessage,
@@ -25,6 +27,7 @@ export class RacingApp {
   private readonly net = new Net();
   private readonly sound = new Sound(new SoundSettings());
   private readonly lobby: Lobby;
+  private loading: LoadingScreen | null = null;
   private readonly assets: Promise<void>;
   private view: Game | ReplayViewer | null = null;
   private playerId = "";
@@ -85,7 +88,11 @@ export class RacingApp {
       }
       this.paintStartable();
     });
-    const loading = new LoadingScreen(root);
+    const loading = new LoadingScreen(root, () => {
+      this.loading = null;
+      this.lobby.paintGarageThumbnails();
+    });
+    this.loading = loading;
     let assetFailure = false;
     this.assets = preloadModels((progress) => {
       assetFailure = progress.phase === "error";
@@ -95,7 +102,7 @@ export class RacingApp {
       // Give the opening status a frame before creating GPU resources.
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       try {
-        const garageReady = this.lobby.paintGarageThumbnails();
+        const garageReady = this.lobby.prepareGarage();
         if (assetFailure) return;
         if (!garageReady) {
           loading.fail(
@@ -103,8 +110,22 @@ export class RacingApp {
           );
           return;
         }
-        // GarageStage draws synchronously. Reveal it after the browser presents it.
-        requestAnimationFrame(() => loading.dismiss());
+        // Paint the garage before the film, so skipping never reveals a blank canvas.
+        requestAnimationFrame(() => {
+          // Standings can unlock another car in the Garage while the camera is flying.
+          const gridCar = this.lobby.selectedVariant;
+          loading.play(gridCar, () => {
+            this.enterRoom(
+              {
+                type: "createRoom",
+                roomName: `${this.lobby.playerName}'s race`,
+                track: DEFAULT_TRACK_SLUG,
+                difficulty: DEFAULT_DIFFICULTY,
+              },
+              gridCar,
+            );
+          });
+        });
       } catch (error) {
         console.error("Garage could not start", error);
         loading.fail("The garage could not open. Try again or continue without 3D.");
@@ -139,11 +160,12 @@ export class RacingApp {
   /** Sends one createRoom, joinRoom or joinDaily at a time, answered by joined or error. */
   private enterRoom(
     message: Extract<ClientMessage, { type: "createRoom" | "joinRoom" | "joinDaily" }>,
+    variant?: Variant,
   ): void {
     if (!this.connected || this.joining) return;
     this.setJoining(true);
     this.lobbyReplay = null;
-    this.hello();
+    this.hello(variant);
     this.net.send(message);
   }
   private setJoining(joining: boolean): void {
@@ -152,10 +174,11 @@ export class RacingApp {
   }
   private paintStartable(): void {
     this.lobby.setStartable(this.connected && !this.joining);
+    this.loading?.setConnection(this.connected, this.joining);
   }
-  private hello(): void {
-    this.variant = this.lobby.selectedVariant;
-    this.net.send({ type: "hello", name: this.lobby.playerName, variant: this.variant });
+  private hello(variant = this.lobby.selectedVariant): void {
+    this.variant = variant;
+    this.net.send({ type: "hello", name: this.lobby.playerName, variant });
   }
   /** Medals, unlocks and the Rival all derive from the driver name's Standings. */
   private requestStandings(): void {
@@ -202,6 +225,7 @@ export class RacingApp {
         return;
       case "error":
         // How the server turns down a createRoom, joinRoom or joinDaily.
+        if (this.joining) this.loading?.dismiss();
         this.setJoining(false);
         this.showError(message.message);
         return;
@@ -257,6 +281,7 @@ export class RacingApp {
             this.lobby.steering,
             message.daily?.scene,
             this.sound,
+            this.loading?.takeWorld(),
           );
           this.view = game;
           this.setJoining(false);

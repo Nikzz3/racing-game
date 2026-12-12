@@ -115,9 +115,10 @@ await journey("daily-challenge", async (j) => {
       await j.expect
         .poll(() => j.received("a", "daily").some((m) => m.board.entries.some((e) => e.name === B)))
         .toBe(true);
-      const laps = j.received("a", "lap").filter((m) => m.name === B);
-      j.json("a-sees-b-lap", laps);
-      j.expect(laps.length).toBeGreaterThanOrEqual(1);
+      // The board update and the player's lap arrive in separate messages.
+      const laps = () => j.received("a", "lap").filter((m) => m.name === B);
+      await j.expect.poll(() => laps().length).toBeGreaterThanOrEqual(1);
+      j.json("a-sees-b-lap", laps());
       j.json("daily-messages", j.received("a", "daily"));
       await j.shot("a", "04-a-sees-b-lap");
     },

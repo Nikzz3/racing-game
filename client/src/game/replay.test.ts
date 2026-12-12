@@ -15,7 +15,7 @@ import type { JevRecording } from "./jev-recording";
 vi.mock("./scene", () => ({
   createScene: vi.fn(() => ({
     scene: { add: vi.fn() },
-    camera: {},
+    camera: new THREE.PerspectiveCamera(64),
     renderer: { render: vi.fn() },
     sun: {},
   })),

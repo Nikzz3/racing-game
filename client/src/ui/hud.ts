@@ -64,6 +64,14 @@ function entrantClass(entrant: RaceEntrant, myId: string): string {
 /** A car as the circuit map needs it: where it is. */
 type MapCar = Pick<RemotePosition, "id" | "x" | "z">;
 
+/** The stroke and scale share the same 260-degree sweep, from 0 to 200 km/h. */
+const DIAL_ARC = "M35.65 154 A84 84 0 1 1 164.35 154";
+const DIAL_TICKS = Array.from(
+  { length: 41 },
+  (_, i) =>
+    `<path transform="rotate(${-130 + 6.5 * i} 100 100)" d="M100 6v${i % 4 === 0 ? 8 : 4}"/>`,
+).join("");
+
 /** A speaker that loses its sound waves for a cross while muted (CSS swaps them on aria-pressed). */
 const MUTE_BUTTON = `<button class="hud-mute" aria-pressed="false" aria-label="Mute" title="Mute (M)"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor"/><path class="hud-mute-waves" d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9"/><path class="hud-mute-cross" d="M10.5 6l4 4M14.5 6l-4 4"/></svg></button>`;
 
@@ -112,11 +120,11 @@ export class Hud {
     onToggleMute?: () => void,
   ) {
     this.root.className = "hud";
-    this.root.innerHTML = `<div class="hud-panel hud-top-left"><div class="hud-room">${escapeHtml(roomName)}</div><div class="hud-progress"><div class="hud-lap">LAP 0</div><div class="hud-cp">CP 0/${checkpointCount}</div></div><div class="hud-checkpoint-bar"><i></i></div><div class="race-position" hidden></div><div class="hud-medal" hidden><span class="hud-medal-badge"></span><span class="hud-medal-text"><span class="hud-medal-label"></span> <b class="hud-medal-time"></b></span></div><div class="pacer-chip"><span class="pacer-chip-label">PACER</span><span class="pacer-chip-name"></span><button class="pacer-chip-dismiss" title="Dismiss Pacer" aria-label="Dismiss Pacer">✕</button></div></div>
+    this.root.innerHTML = `<div class="hud-panel hud-top-left"><div class="hud-room">${escapeHtml(roomName)}</div><div class="hud-progress"><div class="hud-lap">LAP 0</div><div class="hud-cp">CP 0/${checkpointCount}</div></div><div class="hud-checkpoint-bar" style="--gates:${checkpointCount}"><i></i></div><div class="race-position" hidden></div><div class="hud-medal" hidden><span class="hud-medal-badge"></span><span class="hud-medal-text"><span class="hud-medal-label"></span> <b class="hud-medal-time"></b></span></div><div class="pacer-chip"><span class="pacer-chip-label">PACER</span><span class="pacer-chip-name"></span><button class="pacer-chip-dismiss" title="Dismiss Pacer" aria-label="Dismiss Pacer">✕</button></div></div>
     <div class="hud-panel hud-timer"><div class="hud-timer-label">LAP TIME</div><div class="hud-cur-lap">--:--.---</div><div class="hud-lap-small"><span>LAST <b class="hud-last">--:--.---</b></span><span>BEST <b class="hud-best">--:--.---</b></span></div></div>
     <div class="hud-panel hud-standings"><h3>BEST LAPS</h3><table><tbody></tbody></table></div>
     <div class="hud-panel race-standings" hidden><h3>RACE</h3><table><tbody></tbody></table></div>
-    <div class="hud-panel hud-speed"><svg class="speed-dial" viewBox="0 0 200 200" aria-hidden="true"><path class="speed-dial-shadow" d="M 36 155 A 84 84 0 1 1 164 155"/><path class="speed-dial-track" d="M 36 155 A 84 84 0 1 1 164 155" pathLength="100"/><path class="speed-dial-fill" d="M 36 155 A 84 84 0 1 1 164 155" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
+    <div class="hud-panel hud-speed"><svg class="speed-dial" viewBox="0 0 200 200" aria-hidden="true"><g class="speed-dial-ticks">${DIAL_TICKS}</g><path class="speed-dial-track" d="${DIAL_ARC}"/><path class="speed-dial-fill" d="${DIAL_ARC}" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
     ${track ? `<div class="hud-map"><div class="hud-map-plot"><svg viewBox="-265 -250 530 500" aria-label="Circuit map"><path class="hud-map-shadow" d="${trackPath(track)}"/><path d="${trackPath(track)}"/></svg><div class="hud-map-remotes"></div><i class="hud-map-dot hud-map-driver"></i></div><span>${escapeHtml(track.name.replace(" Circuit", ""))}</span></div>` : ""}
     <div class="hud-actions"><button class="hud-leave">Leave race</button>${onRespawn ? '<button class="hud-respawn">Respawn</button>' : ""}<button class="hud-start-race">Start race</button><button class="hud-start-knockout">Start knockout</button>${onToggleMute ? MUTE_BUTTON : ""}</div>
     <div class="offtrack-warn">OFF TRACK</div><div class="cp-miss-warn">CHECKPOINT MISSED<span>${penaltyText(CHECKPOINT_PENALTY_MS)}</span></div><div class="medal-award-slot" aria-live="polite"></div>

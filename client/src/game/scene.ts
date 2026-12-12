@@ -1,12 +1,9 @@
 import * as THREE from "three";
-import {
-  nearestCenterline,
-  ROAD_HALF_WIDTH,
-  type ScenePreset,
-  type TrackSample,
-} from "@racing/shared";
+import { ROAD_HALF_WIDTH, type ScenePreset, type TrackSample } from "@racing/shared";
+import { createRidges, createSky, reflectionMap, type SkyColors } from "./atmosphere";
 import { disposeMaterials } from "./car";
-import { getMaterial, getModel, instancedFromModel, setTextureAnisotropy } from "./models";
+import { getModel, instancedFromModel, setTextureAnisotropy } from "./models";
+import { clearance, treeline, valley } from "./valley";
 import { renderQuality, type RenderQuality } from "./quality";
 
 export interface SceneBundle {
@@ -25,13 +22,7 @@ interface SceneLook {
   /** The sky draws the sun's disk in the direction of the light's offset. */
   sun: { offset: THREE.Vector3; color: number; intensity: number };
   /** `horizon` is also the fog, so distant scenery fades into the sky. */
-  sky: {
-    zenith: number;
-    horizon: number;
-    glow: number;
-    /** Linear, and above 1 so tone mapping keeps the disk brighter than the sky. */
-    disk: [r: number, g: number, b: number];
-  };
+  sky: SkyColors;
   fog: { near: number; far: number };
   hemisphere: { sky: number; ground: number; intensity: number };
 }
@@ -40,9 +31,9 @@ const LOOKS: Record<ScenePreset, SceneLook> = {
   sunset: {
     // A low sun casts tree silhouettes across the verge and lights the starting straight.
     sun: { offset: new THREE.Vector3(150, 30, -65), color: 0xffb45f, intensity: 3.8 },
-    sky: { zenith: 0x536b89, horizon: 0xe4ad80, glow: 0xffad54, disk: [5, 1.9, 0.35] },
+    sky: { zenith: 0x355784, horizon: 0xe4ad80, glow: 0xff9445, disk: [5, 1.9, 0.35] },
     fog: { near: 190, far: 820 },
-    hemisphere: { sky: 0xbcc8e2, ground: 0x745038, intensity: 1.25 },
+    hemisphere: { sky: 0xc1ccea, ground: 0x94828b, intensity: 1.25 },
   },
   "golden-hour": {
     sun: { offset: new THREE.Vector3(150, 70, -65), color: 0xffc35c, intensity: 4.8 },
@@ -80,11 +71,13 @@ export function createScene(
   scene.background = new THREE.Color(sky.horizon);
   scene.fog = new THREE.Fog(sky.horizon, fog.near, fog.far);
   scene.add(createSky(sky, light.offset));
+  scene.environment = reflectionMap(sky, light.offset);
+  scene.environmentIntensity = 0.62;
   const camera = new THREE.PerspectiveCamera(
     64,
     container.clientWidth / Math.max(1, container.clientHeight),
-    0.1,
-    1500,
+    0.5,
+    2400,
   );
   const quality = renderQuality();
   const renderer = raceRenderer(quality);
@@ -109,25 +102,16 @@ export function createScene(
   sun.shadow.bias = -0.0007;
   sun.shadow.normalBias = 0.16;
   scene.add(sun, sun.target);
-  const groundGeometry = new THREE.CircleGeometry(1100, 64);
-  const positions = groundGeometry.getAttribute("position");
-  const uv = groundGeometry.getAttribute("uv");
-  // Four metres per texture tile, independent of the terrain's overall radius.
-  for (let index = 0; index < positions.count; index++) {
-    uv.setXY(index, positions.getX(index) / 4, positions.getY(index) / 4);
-  }
   // Textures upload per context, so a new race picks up a lowered tier's filtering.
   setTextureAnisotropy(quality.anisotropy);
-  const groundMaterial =
-    getMaterial("leafy_grass")?.clone() ??
-    new THREE.MeshStandardMaterial({ color: 0x73834d, roughness: 1 });
-  const ground = new THREE.Mesh(groundGeometry, groundMaterial);
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -0.015;
-  ground.receiveShadow = true;
-  ground.userData.owned = true;
-  scene.add(ground);
-  scatterEnvironment(scene, samples, multiDraw);
+  const terrain = valley(samples);
+  const low = quality.tier === "low";
+  scene.add(
+    terrain.ground,
+    createRidges(sky, light.offset, scene.fog, low),
+    treeline(terrain, sun, low),
+  );
+  scatterEnvironment(scene, samples, multiDraw, terrain.heightAt);
   // Everything added so far stays put; only the sun and its target follow the car.
   // The root never moves either, so it stops re-forcing every descendant's update.
   for (const child of scene.children)
@@ -146,63 +130,6 @@ export function freezeStatic(root: THREE.Object3D): void {
   root.traverse((part) => {
     part.matrixAutoUpdate = false;
   });
-}
-
-function createSky(colors: SceneLook["sky"], sunOffset: THREE.Vector3): THREE.Mesh {
-  const sky = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 32, 16),
-    new THREE.ShaderMaterial({
-      uniforms: {
-        sunDirection: { value: sunOffset.clone().normalize() },
-        zenith: { value: new THREE.Color(colors.zenith) },
-        horizon: { value: new THREE.Color(colors.horizon) },
-        dusk: { value: new THREE.Color(0x9a6c65) },
-        glow: { value: new THREE.Color(colors.glow) },
-        disk: { value: new THREE.Color(...colors.disk) },
-      },
-      vertexShader: `
-        varying vec3 skyDirection;
-        void main() {
-          skyDirection = position;
-          // Only camera rotation affects the sky: driving cannot move the sun.
-          vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
-          gl_Position = clip.xyww;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 sunDirection;
-        uniform vec3 zenith;
-        uniform vec3 horizon;
-        uniform vec3 dusk;
-        uniform vec3 glow;
-        uniform vec3 disk;
-        varying vec3 skyDirection;
-        void main() {
-          vec3 direction = normalize(skyDirection);
-          float height = max(direction.y, 0.0);
-          vec3 color = mix(horizon, zenith, pow(height, 0.48));
-          color = mix(color, dusk, smoothstep(0.0, 0.35, -direction.y));
-          float alignment = max(dot(direction, sunDirection), 0.0);
-          // Broad atmospheric warmth and a small halo, in the same draw as the sky.
-          color += glow * (pow(alignment, 18.0) * 0.24 + pow(alignment, 190.0) * 0.48);
-          // A sun on the horizon is cut by it, and one below it draws no disk at all.
-          float sunDisk = smoothstep(0.99954, 0.99966, alignment) * step(0.0, direction.y);
-          color = mix(color, disk, sunDisk);
-          gl_FragColor = vec4(color, 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-      side: THREE.BackSide,
-      depthWrite: false,
-      depthTest: false,
-    }),
-  );
-  sky.name = "sky";
-  sky.frustumCulled = false;
-  sky.renderOrder = -1000;
-  sky.userData.owned = true;
-  return sky;
 }
 
 let kept: { renderer: THREE.WebGLRenderer; quality: RenderQuality; lost: boolean } | null = null;
@@ -248,6 +175,7 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
       disposeMaterials(part.material);
     }
   });
+  scene.environment?.dispose();
   sun.shadow.dispose();
   renderer.renderLists.dispose();
   // Free the full-screen drawing buffer until the next race sizes it again.
@@ -286,7 +214,12 @@ export function followCar(
   camera.lookAt(look);
 }
 
-function scatterEnvironment(scene: THREE.Scene, samples: TrackSample[], multiDraw: boolean): void {
+function scatterEnvironment(
+  scene: THREE.Scene,
+  samples: TrackSample[],
+  multiDraw: boolean,
+  heightAt: (x: number, z: number) => number,
+): void {
   let seed = 7193;
   const random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -301,26 +234,29 @@ function scatterEnvironment(scene: THREE.Scene, samples: TrackSample[], multiDra
         "tree_pineDefaultA",
         "tree_pineDefaultB",
       ],
-      count: 220,
-      clearance: 19,
-      min: 8,
-      range: 8,
+      count: 95,
+      tint: new THREE.Color(0x494c3b),
+      clearance: 20,
+      min: 2,
+      range: 4,
       shadow: true,
     },
     {
       names: ["rock_largeA", "rock_largeC", "rock_largeE"],
       count: 65,
-      clearance: 15,
-      min: 3,
-      range: 7,
+      tint: new THREE.Color(0x545557),
+      clearance: 28,
+      min: 2,
+      range: 5,
       shadow: true,
     },
     {
       names: ["grass_large", "flower_redA", "flower_yellowA"],
-      count: 210,
+      count: 250,
+      tint: new THREE.Color(0x999c78),
       clearance: 9,
-      min: 2,
-      range: 3,
+      min: 1,
+      range: 1,
       shadow: false,
     },
   ];
@@ -332,14 +268,8 @@ function scatterEnvironment(scene: THREE.Scene, samples: TrackSample[], multiDra
     for (let placed = 0, attempt = 0; placed < spec.count && attempt < spec.count * 25; attempt++) {
       const x = (random() - 0.5) * 820,
         z = (random() - 0.5) * 820;
-      if (nearestCenterline(x, z, samples).dist < ROAD_HALF_WIDTH + spec.clearance) continue;
-      const start = samples[0],
-        dx = x - start.x,
-        dz = z - start.z;
-      const alongStart = dx * start.dirX + dz * start.dirZ;
-      const besideStart = -dx * start.dirZ + dz * start.dirX;
-      if (Math.abs(alongStart) < 65 && besideStart > 10 && besideStart < 48) continue;
-      position.set(x, 0, z);
+      if (clearance(x, z, samples) < ROAD_HALF_WIDTH + spec.clearance) continue;
+      position.set(x, heightAt(x, z) - 0.02, z);
       rotation.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, random() * Math.PI * 2);
       scale.setScalar(spec.min + random() * spec.range);
       placements
@@ -349,7 +279,15 @@ function scatterEnvironment(scene: THREE.Scene, samples: TrackSample[], multiDra
     }
     for (const [name, matrices] of placements) {
       const model = getModel(`nature:${name}`);
-      if (model) scene.add(instancedFromModel(model, matrices, spec.shadow, multiDraw));
+      if (!model) continue;
+      const group = instancedFromModel(model, matrices, spec.shadow, multiDraw);
+      // Tint instances only. The Blender surfaces also appear under showroom lighting.
+      for (const part of group.children) {
+        if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) continue;
+        const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
+        for (let i = 0; i < count; i++) part.setColorAt(i, spec.tint);
+      }
+      scene.add(group);
     }
   }
 }

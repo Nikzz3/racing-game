@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientMessage, RaceState, ServerMessage } from "@racing/shared";
+import type { ClientMessage, RaceState, ServerMessage, Variant } from "@racing/shared";
 import { RacingApp } from "./app";
 import type { ConnectionState } from "./net";
 import type { LobbyCallbacks } from "./ui/lobby";
+import { LoadingScreen } from "./ui/loading-screen";
 
 const { connect, send, loadAssets, paintGarage, setStartable, games, replays } = vi.hoisted(() => ({
   connect: vi.fn<() => Promise<void>>(),
@@ -17,6 +18,7 @@ const { connect, send, loadAssets, paintGarage, setStartable, games, replays } =
   replays: [] as { disposed: boolean }[],
 }));
 let lobby: LobbyCallbacks;
+let selectedVariant: Variant;
 let reportStatus: (state: ConnectionState) => void;
 let deliver: (message: ServerMessage) => void;
 vi.mock("./net", () => ({
@@ -58,7 +60,11 @@ vi.mock("./game/replay", () => ({
 vi.mock("./game/models", () => ({ preloadModels: loadAssets }));
 vi.mock("./ui/lobby", () => ({
   Lobby: class {
-    paintGarageThumbnails = paintGarage;
+    get selectedVariant() {
+      return selectedVariant;
+    }
+    prepareGarage = paintGarage;
+    paintGarageThumbnails() {}
     setStartable = setStartable;
     armedPacer = null;
     constructor(_root: HTMLElement, callbacks: LobbyCallbacks) {
@@ -79,6 +85,7 @@ function settle(): Promise<void> {
 }
 
 beforeEach(() => {
+  selectedVariant = "hatchback-sports";
   games.length = 0;
   replays.length = 0;
   connect.mockReset();
@@ -193,6 +200,30 @@ describe("reconnect notices", () => {
 });
 
 describe("initial garage loading", () => {
+  it("keeps the grid car for Drive now when late standings unlock the saved Garage car", async () => {
+    const play = vi.spyOn(LoadingScreen.prototype, "play").mockImplementationOnce(() => {});
+    try {
+      new RacingApp(document.body);
+      reportStatus("connected");
+      await vi.waitFor(() => expect(play).toHaveBeenCalledOnce());
+      const [gridCar, drive] = play.mock.calls[0];
+      expect(gridCar).toBe("hatchback-sports");
+      selectedVariant = "race";
+      drive();
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "hello", variant: gridCar }),
+      );
+      deliver({ type: "left" });
+      send.mockClear();
+      lobby.onCreate("Next room", "sunset-ridge", "medium");
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "hello", variant: "race" }),
+      );
+    } finally {
+      play.mockRestore();
+    }
+  });
+
   it("covers the lobby until assets resolve and the garage has initialized", async () => {
     let complete!: () => void;
     loadAssets.mockReturnValue(

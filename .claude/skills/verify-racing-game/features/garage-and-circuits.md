@@ -13,7 +13,7 @@ The Lobby opens on the Garage, a car carousel, then moves on to the Circuit caro
 
 ## How to get to it (user POV)
 
-- Open `/`: the Garage (`CHOOSE YOUR CAR.`) is the first screen. Browse with `Next car` / `Previous car`, `ArrowLeft` / `ArrowRight`, or click a `.garage-card[data-variant]`.
+- Open `/` and choose `Garage` after the [intro](./cinematic-intro.md). Reduced motion opens the Garage directly. Browse with `Next car` / `Previous car`, `ArrowLeft` / `ArrowRight`, or click a `.garage-card[data-variant]`.
 - `Select car` → Circuit screen (`CHOOSE YOUR CIRCUIT.`): `Next track` / `Previous track`, arrow keys, or click a `.track-card[data-track]`.
 - `Select track` → Race Setup: `Change car` / `Change track`, or the `Race setup progress` navigation (`01 GARAGE`, `02 CIRCUIT`) to go back.
 - Race Setup → Difficulty radiogroup (`Hard`) → `Driver`, `New room name` → `Create & Race`.
@@ -26,7 +26,7 @@ Preconditions:
 
 Journey: `scripts/verify.sh run garage-and-circuits` (real build, one player, about 1 minute).
 
-- **Garage opens.** Load `/`. Handle: `.lobby-deck[data-screen="garage"]`, `Select car` visible. Proof: `01-garage.png`.
+- **Garage opens.** Load `/` with reduced motion. Handle: `.lobby-deck[data-screen="garage"]`, `Select car` visible. Proof: `01-garage.png`.
 - **Arrows and keys.** Click `Next car` / `Previous car`, then press `ArrowRight` / `ArrowLeft` with focus on `Next car`. Result: `.garage-card.active` changes and returns. Proof: `02-next-car.png`, `03-arrow-right.png`. Cycling every car returns to the start (wrap).
 - **Locked cars.** Click each of `sedan-sports`, `race`, `police`, `race-future`. Result: the card has class `locked`, `aria-checked="true"`, `Select car` is disabled, `.car-lock-note` names a Medal, and a forced click stays on the Garage. Proof: `04-locked-police.png` (lock over the car, `Earn a Gold medal to unlock`), `04-locked-garage.aria.yml`.
 - **Select a free car and persist.** Click `.garage-card[data-variant="suv"]`, then reload. Result: the SUV card is still `aria-checked="true"`. Proof: `05-suv-selected.png`, `06-suv-after-reload.png`.
@@ -34,7 +34,7 @@ Journey: `scripts/verify.sh run garage-and-circuits` (real build, one player, ab
 - **Progress steps.** From Race Setup click `02 CIRCUIT`, then `01 GARAGE` in the `Race setup progress` navigation. Result: `data-screen` goes back to `track` then `garage`, with the Track and the SUV still selected. Proof: `10-back-to-circuit.png`, `11-back-to-garage.png`.
 - **Track and Difficulty reach the Room.** Pick the last Track and `Hard`, name driver and Room, `Create & Race`. Result: the HUD Circuit map label and `.hud-room` show the Track and Room, the `joined` message has that `track` and `difficulty`, and exactly one `rooms` row matches. Proof: `13-hud-track.png`, `joined-message.json`, `db-rooms.json`.
 - **Unlocking a car by Medal** (`garage-locked`, unlocked side). **Not yet automated** here: it needs a driven lap, covered by [Medals and unlocks](./medals-and-unlocks.md).
-- **Touch / reduced-motion layout.** **Not yet automated**: `e2e/specs/carousel.spec.ts` covers the phone viewport.
+- **Touch gestures.** **Not yet automated** here. The [intro](./cinematic-intro.md) covers the phone viewport and reduced motion. See `e2e/specs/carousel.spec.ts` for the carousel.
 
 ## Gotchas
 

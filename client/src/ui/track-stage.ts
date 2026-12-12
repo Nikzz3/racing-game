@@ -1,5 +1,7 @@
 import * as THREE from "three";
-import type { TrackSlug } from "@racing/shared";
+import { resolveTrack, type TrackSlug } from "@racing/shared";
+import { disposeMaterials } from "../game/car";
+import { treeline, valley } from "../game/valley";
 import { getModel } from "../game/models";
 import { renderQuality } from "../game/quality";
 
@@ -37,7 +39,7 @@ export class TrackStage {
     host.append(canvas);
     this.camera.position.set(0, 7.5, 9.5);
     this.camera.lookAt(0, 0, 0);
-    this.light.position.set(-3, 8, 4);
+    this.light.position.set(-6, 5, -3);
     this.light.castShadow = this.quality.shadows;
     this.light.shadow.mapSize.set(1024, 1024);
     this.light.shadow.normalBias = 0.04;
@@ -61,9 +63,16 @@ export class TrackStage {
     if (this.disposed || this.slug === slug) return;
     const source = getModel(`preview:${slug}`);
     if (!source) return;
-    if (this.model) this.scene.remove(this.model);
+    this.clearModel();
     const contents = source.clone(true);
     const bounds = new THREE.Box3().setFromObject(contents, true);
+    const terrain = valley(resolveTrack(slug).samples, bounds);
+    // The road and plinth stay as authored. Replace the oversized placeholder
+    // trees with the same hills and firs the driver sees on the circuit.
+    for (const part of contents.children.slice()) {
+      if (part.name.startsWith("nature_")) part.removeFromParent();
+    }
+    contents.add(terrain.ground, treeline(terrain, this.light, true));
     const center = bounds.getCenter(new THREE.Vector3());
     const size = bounds.getSize(new THREE.Vector3());
     contents.position.sub(center);
@@ -77,6 +86,17 @@ export class TrackStage {
     this.started = performance.now();
     this.host.classList.add("has-live-track");
     this.resize();
+  }
+
+  private clearModel(): void {
+    if (!this.model) return;
+    this.model.traverse((part) => {
+      if (part instanceof THREE.Mesh && part.userData.owned) {
+        part.geometry.dispose();
+        disposeMaterials(part.material);
+      }
+    });
+    this.scene.remove(this.model);
   }
 
   setActive(active: boolean): void {
@@ -100,7 +120,10 @@ export class TrackStage {
     if (!this.active || this.disposed || !this.host.clientWidth || !this.host.clientHeight) return;
     this.renderer.setSize(this.host.clientWidth, this.host.clientHeight, false);
     this.camera.aspect = this.host.clientWidth / this.host.clientHeight;
-    this.camera.fov = this.camera.aspect < 1 ? 52 : 34;
+    this.camera.fov = Math.max(
+      32,
+      THREE.MathUtils.radToDeg(2 * Math.atan(0.38 / this.camera.aspect)),
+    );
     this.camera.updateProjectionMatrix();
     this.draw(performance.now());
   };
@@ -129,6 +152,7 @@ export class TrackStage {
     this.observer.disconnect();
     document.removeEventListener("visibilitychange", this.visibility);
     this.motion.removeEventListener("change", this.resize);
+    this.clearModel();
     this.light.shadow.dispose();
     this.renderer.forceContextLoss();
     this.renderer.dispose();

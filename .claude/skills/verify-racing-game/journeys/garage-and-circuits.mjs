@@ -9,7 +9,61 @@ const DRIVER = `Garage ${id}`;
 const LOCKED = ["sedan-sports", "race", "police", "race-future"];
 
 await journey("garage-and-circuits", async (j) => {
-  const a = await j.player("a");
+  const a = await j.player("a", { contextOptions: { reducedMotion: "no-preference" } });
+  const skip = a.getByRole("button", { name: "Skip intro" });
+  const drive = a.getByRole("button", { name: "Drive now" });
+  const garage = a.getByRole("button", { name: "Garage", exact: true });
+
+  await j.step("the opening flight lands at the starting grid before joining a Room", async () => {
+    await a.goto("/");
+    await j.expect(skip).toBeVisible({ timeout: 120_000 });
+    await j.expect(a.locator(".lobby")).toHaveJSProperty("inert", true);
+    await j.shot("a", "00-flight");
+    await j.expect(drive).toBeEnabled({ timeout: 60_000 });
+    await j.expect(skip).toBeHidden();
+    await j.expect(garage).toBeVisible();
+    await j.expect(a.locator(".intro-copy")).toHaveCSS("opacity", "1");
+    j.expect(j.received("a", "joined")).toHaveLength(0);
+    await j.shot("a", "00-grid");
+  });
+
+  await j.step("Drive now hands off to an immediately drivable Sunset Ridge Room", async () => {
+    await drive.click();
+    await j.expect(a.locator(".game-loading")).toHaveCount(0);
+    await j.expect(standings(a)).not.toBeEmpty();
+    const joined = j.received("a", "joined").at(-1);
+    j.expect(joined).toMatchObject({ track: "sunset-ridge", difficulty: "medium" });
+    await j.expect
+      .poll(async () => (await j.sql("SELECT id FROM rooms WHERE id = $1", [joined.roomId])).length)
+      .toBe(1);
+    await a.keyboard.down("w");
+    try {
+      await j.expect
+        .poll(async () => Number(await a.locator(".hud-speed .speed-value").textContent()))
+        .toBeGreaterThan(10);
+    } finally {
+      await a.keyboard.up("w");
+    }
+    await j.shot("a", "00-driving");
+    await a.getByRole("button", { name: "Leave race" }).click();
+    await j.expect(a.locator(".hud-standings")).toHaveCount(0);
+  });
+
+  await j.step("Skip intro on a portrait screen, then choose Garage", async () => {
+    await a.setViewportSize({ width: 390, height: 844 });
+    await a.reload();
+    await skip.click({ timeout: 120_000 });
+    await j.expect(garage).toBeVisible();
+    await j.expect(a.locator(".intro-copy")).toHaveCSS("opacity", "1");
+    await j.shot("a", "00-portrait");
+    await garage.click();
+    await j.expect(a.locator(".game-loading")).toHaveCount(0);
+    await j.expect(a.getByRole("button", { name: "Select car", exact: true })).toBeEnabled();
+    await j.shot("a", "00-mobile-garage");
+    await a.setViewportSize({ width: 1280, height: 720 });
+    await a.emulateMedia({ reducedMotion: "reduce" });
+  });
+
   const deck = a.locator(".lobby-deck");
   const activeCar = a.locator(".garage-card.active");
   const activeTrack = a.locator(".track-card.active");
@@ -20,7 +74,7 @@ await journey("garage-and-circuits", async (j) => {
   });
   const variantNow = () => activeCar.getAttribute("data-variant");
 
-  await j.step("Garage opens on the first free car", async () => {
+  await j.step("Reduced motion opens the Garage directly on the first free car", async () => {
     await openLobby(a);
     await j.expect(deck).toHaveAttribute("data-screen", "garage");
     await j.expect(selectCar).toBeVisible();
@@ -83,8 +137,7 @@ await journey("garage-and-circuits", async (j) => {
   });
 
   await j.step("the selected car survives a reload", async () => {
-    await a.reload();
-    await deck.waitFor();
+    await openLobby(a);
     await j
       .expect(a.locator('.garage-card[data-variant="suv"]'))
       .toHaveAttribute("aria-checked", "true");
@@ -102,7 +155,7 @@ await journey("garage-and-circuits", async (j) => {
     for (const card of await cards.all())
       tracks.push({
         id: await card.getAttribute("data-track"),
-        name: (await card.locator(".track-card-name").innerText()).trim(),
+        name: (await card.locator(".track-card-name").textContent()).trim(),
       });
     j.json("tracks", tracks);
     j.expect(new Set(tracks.map((t) => t.id)).size).toBe(3);
@@ -137,6 +190,7 @@ await journey("garage-and-circuits", async (j) => {
     await j.expect(deck).toHaveAttribute("data-screen", "settings");
     await j.expect(a.locator(".selected-track-name")).toContainText(chosen().name);
     await j.expect(a.locator(".selected-car-name")).toBeVisible();
+    await j.expect(a.getByRole("button", { name: "Create & Race" })).toBeInViewport({ ratio: 1 });
     await j.shot("a", "09-race-setup");
   });
 
@@ -168,13 +222,14 @@ await journey("garage-and-circuits", async (j) => {
   });
 
   await j.step("the HUD shows the chosen Track", async () => {
+    await j.expect(a.locator(".race-viewport > canvas")).toHaveCSS("opacity", "1");
     await j.expect(a.locator(".hud-map")).toContainText(chosen().name.replace(" Circuit", ""));
     await j.expect(a.locator(".hud-room")).toContainText(ROOM);
     await j.shot("a", "13-hud-track");
   });
 
   await j.step("server joined message and rooms row carry the Track and Difficulty", async () => {
-    await j.expect.poll(() => j.received("a", "joined").length).toBeGreaterThan(0);
+    await j.expect.poll(() => j.received("a", "joined").at(-1)?.roomName).toBe(ROOM);
     const joined = j.received("a", "joined").at(-1);
     j.json("joined-message", joined);
     j.expect(joined.track).toBe(chosen().id);

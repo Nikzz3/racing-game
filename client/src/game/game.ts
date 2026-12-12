@@ -44,14 +44,8 @@ import {
   spectatorTarget,
   type DriveMode,
 } from "./race";
-import {
-  createScene,
-  disposeWorld,
-  followCar,
-  snapBehindCar,
-  updateSun,
-  type SceneBundle,
-} from "./scene";
+import { createScene, disposeWorld, snapBehindCar, updateSun, type SceneBundle } from "./scene";
+import { DrivingCamera, START_SAMPLE } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
 import { AdaptiveResolution, CHEAP_RENDER, downgradeQuality, renderQuality } from "./quality";
 import { E2eSeam } from "./e2e-seam";
@@ -96,6 +90,7 @@ export class Game {
   private readonly car: CarPhysics;
   private readonly carMesh: THREE.Group;
   private readonly bundle: SceneBundle;
+  private readonly drivingCamera: DrivingCamera;
   private readonly hud: Hud;
   private readonly remote: RemotePlayers;
   private readonly touch: TouchControls;
@@ -157,15 +152,20 @@ export class Game {
     steering?: SteeringMode,
     scene: ScenePreset = "sunset",
     private readonly audio: Sound | null = null,
+    openingWorld?: SceneBundle,
   ) {
     this.track = resolveTrack(trackSlug);
     this.board = { track: this.track.id, difficulty };
     this.car = new CarPhysics(difficulty, this.track.samples);
     this.container.className = "race-viewport";
+    // Quick start already has the live grid. A newly built track needs a first frame.
+    if (!openingWorld) this.container.setAttribute("aria-busy", "true");
     parent.append(this.container);
     try {
-      this.bundle = createScene(this.container, this.track.samples, scene);
-      buildTrack(this.bundle.scene, this.track, this.bundle.multiDraw);
+      this.bundle = openingWorld ?? createScene(this.container, this.track.samples, scene);
+      if (openingWorld) this.container.append(openingWorld.renderer.domElement);
+      else buildTrack(this.bundle.scene, this.track, this.bundle.multiDraw);
+      this.drivingCamera = new DrivingCamera(this.bundle.camera);
       this.remote = new RemotePlayers(this.bundle.scene, myId, MAX_SPEED_MS[difficulty]);
       this.gridPacers = new GridPacers(this.bundle.scene);
       this.carMesh = createCarMesh(myId, undefined, variant);
@@ -201,7 +201,10 @@ export class Game {
         this.hud.showPacerChip(() => this.dismissPacer(), armedPacer.name);
       }
       this.installSeam();
-      this.spawn();
+      this.spawn(
+        openingWorld ? { sample: this.track.samples.length + START_SAMPLE, offset: 0 } : null,
+      );
+      if (!CHEAP_RENDER) this.drivingCamera.start(this.car.x, this.car.z, this.car.heading);
       this.sendTimer = setInterval(() => {
         // A Spectator has no car, and the e2e seam sends its own states while it drives.
         if (this.mode === "spectate" || (this.mode === "drive" && this.seam?.driving)) return;
@@ -254,6 +257,7 @@ export class Game {
     // Removed but not disposed: disposing would release the programs it just linked.
     if (template) scene.remove(template);
     if (this.disposed) return;
+    this.container.removeAttribute("aria-busy");
     this.restartFrameClock();
     this.animation = requestAnimationFrame(this.frame);
   }
@@ -289,11 +293,12 @@ export class Game {
   }
   private spawn(spot: { sample: number; offset: number } | null = null): void {
     this.car.spawnAtSample(
-      spot?.sample ?? this.track.samples.length - 14,
+      spot?.sample ?? this.track.samples.length + START_SAMPLE,
       spot?.offset ?? (this.seam ? 0 : (Math.random() - 0.5) * 7),
     );
     this.carMesh.position.set(this.car.x, 0, this.car.z);
     this.carMesh.rotation.y = this.car.heading;
+    this.drivingCamera.reset();
     snapBehindCar(this.bundle.camera, this.car.x, this.car.z, this.car.heading);
     this.restartFrameClock();
   }
@@ -358,7 +363,9 @@ export class Game {
   /** Re-judge what the local car does at `localNow`; returns the server time that was judged at. */
   private updateMode(localNow: number): number {
     const serverNow = this.serverClock.now(localNow);
-    this.mode = driveMode(this.race, this.myId, serverNow);
+    const next = driveMode(this.race, this.myId, serverNow);
+    if (this.mode !== next) this.drivingCamera.reset();
+    this.mode = next;
     return serverNow;
   }
   private cycle(step: 1 | -1): void {
@@ -535,7 +542,7 @@ export class Game {
     const view = spectating ? this.watch() : pose;
     if (!spectating) this.hud.setSpectating(null);
     if (view) {
-      followCar(this.bundle.camera, view.x, view.z, view.heading, dt);
+      this.drivingCamera.update(view.x, view.z, view.heading, view.speed, dt);
       updateSun(this.bundle, view.x, view.z);
     }
     const remotes = this.remote.positions();
