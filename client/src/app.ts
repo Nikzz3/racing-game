@@ -93,7 +93,7 @@ export class RacingApp {
     });
     const loading = new LoadingScreen(root, () => {
       this.loading = null;
-      if (!this.assetsReady || this.assetFailure || this.joining || this.view) return;
+      if (!this.assetsReady || this.joining || this.view) return;
       this.ensureGarageReady();
     });
     this.loading = loading;
@@ -105,7 +105,10 @@ export class RacingApp {
       this.assetsReady = true;
       // Give the opening status a frame before creating GPU resources.
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      if (this.assetFailure) return;
+      if (this.assetFailure) {
+        if (!this.loading && !this.joining && !this.view) this.ensureGarageReady();
+        return;
+      }
       if (!this.loading) {
         if (!this.joining && !this.view) this.ensureGarageReady();
         return;
@@ -164,7 +167,7 @@ export class RacingApp {
         console.error("Garage could not start", error);
       }
     }
-    this.lobby.paintGarageThumbnails();
+    if (!this.assetFailure) this.lobby.paintGarageThumbnails();
   }
   async start(): Promise<void> {
     const attempt = ++this.connectionAttempt;
@@ -226,7 +229,7 @@ export class RacingApp {
     this.view?.dispose();
     this.view = null;
     this.lobby.show();
-    if (!this.loading && this.assetsReady && !this.assetFailure) this.ensureGarageReady();
+    if (!this.loading && this.assetsReady) this.ensureGarageReady();
   }
   private async receive(message: ServerMessage): Promise<void> {
     switch (message.type) {
