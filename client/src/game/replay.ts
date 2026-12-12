@@ -170,18 +170,25 @@ export class ReplayViewer {
   private onVisibility = (): void => {
     if (document.hidden) {
       this.hiddenAt = performance.now();
+      cancelAnimationFrame(this.animationFrame);
+      this.animationFrame = 0;
       return;
     }
-    if (this.hiddenAt === null) return;
-    const away = Math.max(0, performance.now() - this.hiddenAt);
-    this.hiddenAt = null;
-    this.previous = null;
-    this.playStart += away;
-    if (this.finishedAt !== null) this.finishedAt += away;
+    if (this.hiddenAt !== null) {
+      const away = Math.max(0, performance.now() - this.hiddenAt);
+      this.hiddenAt = null;
+      this.previous = null;
+      this.playStart += away;
+      if (this.finishedAt !== null) this.finishedAt += away;
+    }
+    if (this.running && this.animationFrame === 0) {
+      this.animationFrame = requestAnimationFrame(this.frame);
+    }
   };
 
   private frame = (now: number): void => {
-    if (!this.running) return;
+    this.animationFrame = 0;
+    if (!this.running || document.hidden) return;
     if (this.resizePending) this.applyResize();
     const dt =
       this.previous === null ? 0 : Math.max(0, Math.min((now - this.previous) / 1000, 0.05));

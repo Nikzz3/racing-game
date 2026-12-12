@@ -109,12 +109,18 @@ export class IntroFlight {
   private onVisibility = (): void => {
     if (document.hidden) {
       this.hiddenAt = performance.now();
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
       return;
     }
-    if (this.hiddenAt === null) return;
-    const away = Math.max(0, performance.now() - this.hiddenAt);
-    this.hiddenAt = null;
-    if (this.started !== null) this.started += away;
+    if (this.hiddenAt !== null) {
+      const away = Math.max(0, performance.now() - this.hiddenAt);
+      this.hiddenAt = null;
+      if (this.started !== null) this.started += away;
+    }
+    if (this.progress < 1 && this.animation === 0) {
+      this.animation = requestAnimationFrame(this.frame);
+    }
   };
 
   private draw(): void {
@@ -125,6 +131,8 @@ export class IntroFlight {
   }
 
   private frame = (time: number): void => {
+    this.animation = 0;
+    if (document.hidden) return;
     if (this.resizePending) this.applyResize();
     this.started ??= time;
     this.progress = Math.min(1, (time - this.started) / FLIGHT_MS);

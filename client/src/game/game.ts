@@ -84,7 +84,14 @@ function compileTemplate(): THREE.Group | null {
     const template = new THREE.Group();
     for (const [index, variant] of CAR_VARIANTS.entries()) {
       const last = index === CAR_VARIANTS.length - 1;
-      template.add(createCarMesh("compile", last ? "compile" : undefined, variant));
+      try {
+        template.add(createCarMesh("compile", last ? "compile" : undefined, variant));
+      } catch (error) {
+        // Environments without a 2D canvas (headless/jsdom) cannot draw the label sprite;
+        // still precompile the car geometry and materials.
+        if (!last) throw error;
+        template.add(createCarMesh("compile", undefined, variant));
+      }
     }
     template.visible = false;
     return template;
@@ -298,7 +305,7 @@ export class Game {
       if (!this.disposed) {
         updateSun(this.bundle, this.car.x, this.car.z);
         renderer.render(scene, camera);
-        if (needsTemplate) precompiledRenderers.add(renderer);
+        if (template) precompiledRenderers.add(renderer);
       }
     } catch (error) {
       console.warn("Shaders could not precompile", error);
@@ -366,11 +373,16 @@ export class Game {
   private visibility = (): void => {
     if (document.hidden) {
       this.stopSendTimer();
+      cancelAnimationFrame(this.animation);
+      this.animation = 0;
       return;
     }
     this.car.resetAccumulator();
     this.restartFrameClock();
     this.startSendTimer();
+    if (!this.disposed && this.animation === 0 && !this.container.hasAttribute("aria-busy")) {
+      this.animation = requestAnimationFrame(this.frame);
+    }
   };
   /** Discard wall time that no longer belongs to the car being rendered. */
   private restartFrameClock(): void {
@@ -608,7 +620,8 @@ export class Game {
       this.hud.toast(`vs Pacer ${delta < 0 ? "−" : "+"}${Math.round(Math.abs(delta))}ms`);
   }
   private frame = (now: number): void => {
-    if (this.disposed) return;
+    this.animation = 0;
+    if (this.disposed || document.hidden) return;
     if (this.resizePending) this.applyResize();
     this.gamepads.beginFrame();
     this.adaptResolution(now);
