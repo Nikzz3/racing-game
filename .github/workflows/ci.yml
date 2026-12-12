@@ -81,10 +81,9 @@ jobs:
       # The suite creates racing_e2e_w* databases on this server and truncates only those.
       E2E_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       E2E_DATABASE_ALLOW_TRUNCATE: "1"
-      # Wall time is bounded by the one full-lap journey (~55s). Pinned to 4 CPUs,
-      # three workers finished the rest alongside it about 10s sooner than two; four
-      # measured no faster than two, each test slowed by the contention.
-      E2E_WORKERS: "3"
+      # Each multiplayer test runs two SwiftShader browsers. Cap concurrency
+      # at four browsers so rendering doesn't starve the other tests.
+      E2E_WORKERS: "2"
     steps:
       - uses: actions/checkout@v7
         with:

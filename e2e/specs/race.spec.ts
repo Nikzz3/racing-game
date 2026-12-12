@@ -1,7 +1,7 @@
 import type { Locator } from "@playwright/test";
 import { type ReplayFrame, SUNSET_RIDGE } from "@racing/shared";
 import { createRoom, joinRoom } from "../fixtures/lobby";
-import { expect, test } from "../fixtures/players";
+import { expect, expectInitialStandings, test } from "../fixtures/players";
 
 const PLAYER_A = "Player Alpha";
 const PLAYER_B = "Player Bravo";
@@ -39,19 +39,17 @@ test("a Knockout seats a grid Pacer, a rejoining driver spectates, and the Room 
   await createRoom(playerA, { playerName: PLAYER_A, roomName: ROOM_NAME });
   await joinRoom(playerB, PLAYER_B, ROOM_NAME);
   for (const player of [playerA, playerB]) {
-    const standings = player.locator(".hud-standings tbody");
-    await expect(standings).toContainText(PLAYER_A);
-    await expect(standings).toContainText(PLAYER_B);
+    await expectInitialStandings(player, PLAYER_A, PLAYER_B);
   }
 
   await playerA.getByRole("button", { name: "Start knockout", exact: true }).click();
 
-  // The Grid seats both drivers and the Pacer. The countdown itself is too brief
-  // to catch reliably under software WebGL; vitest covers it.
+  // Loading the grid Pacer can stall both software renderers. Wait for the
+  // lineup, which persists after the brief countdown covered by Vitest.
   for (const player of [playerA, playerB]) {
     const standings = player.locator(".race-standings");
     await expect
-      .poll(sortedNames(standings.locator(".rs-name")))
+      .poll(sortedNames(standings.locator(".rs-name")), { timeout: 60_000 })
       .toEqual([PACER, PLAYER_A, PLAYER_B].sort());
     await expect(standings.locator("tr.pacer .rs-name")).toHaveText(PACER);
   }
