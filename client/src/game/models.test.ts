@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as THREE from "three";
-import { getModel, preloadModels, registerLibrary } from "./models";
+import { getModel, instancedFromModel, preloadModels, registerLibrary } from "./models";
 
 function meshesOf(object: THREE.Object3D): THREE.Mesh[] {
   const meshes: THREE.Mesh[] = [];
@@ -53,7 +53,8 @@ it("batches static nature surfaces without changing their world positions or lin
   expect(meshes[0].geometry.index!.count).toBe(geometry.index!.count * 2);
   const attributes = meshes[0].geometry.attributes;
   expect(attributes.position.count).toBe(geometry.attributes.position.count * 2);
-  const material = meshes[0].material as THREE.MeshStandardMaterial;
+  const material = meshes[0].material as THREE.MeshLambertMaterial;
+  expect(material).toBeInstanceOf(THREE.MeshLambertMaterial);
   expect(material.vertexColors).toBe(true);
   expect(material.color.getHex()).toBe(0xffffff);
   for (let index = 0; index < attributes.color.count; index++) {
@@ -65,17 +66,82 @@ it("batches static nature surfaces without changing their world positions or lin
   expect(geometry.attributes.color).toBeUndefined();
 });
 
+it("shares converted MeshLambertMaterials across separate nature models", () => {
+  const root = new THREE.Group();
+  for (const suffix of ["a", "b"]) {
+    const model = new THREE.Group();
+    model.name = `nature:shared-fixture-${suffix}`;
+    model.add(
+      new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0x226633 })),
+      new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0x443322 })),
+    );
+    root.add(model);
+  }
+  registerLibrary(root);
+  const first = meshesOf(getModel("nature:shared-fixture-a")!)[0].material;
+  const second = meshesOf(getModel("nature:shared-fixture-b")!)[0].material;
+  expect(first).toBeInstanceOf(THREE.MeshLambertMaterial);
+  expect(first).toBe(second);
+});
+
 it("keeps nature materials with different lighting or transparency separate", () => {
   const root = new THREE.Group();
   const model = new THREE.Group();
   model.name = "nature:material-fixture";
   root.add(model);
+  const map = new THREE.Texture();
   const materials = [
-    new THREE.MeshStandardMaterial({ roughness: 0.3 }),
-    new THREE.MeshStandardMaterial({ roughness: 0.8 }),
+    new THREE.MeshStandardMaterial({ roughness: 0.3, map }),
+    new THREE.MeshStandardMaterial({ roughness: 0.8, map }),
     new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.5 }),
   ];
   for (const material of materials) model.add(new THREE.Mesh(new THREE.BoxGeometry(), material));
   registerLibrary(root);
   expect(meshesOf(getModel(model.name)!).map((mesh) => mesh.material)).toEqual(materials);
+});
+
+it("disables per-frame CPU sorting on opaque BatchedMesh instances", () => {
+  const model = new THREE.Group();
+  model.add(
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()),
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ transparent: true })),
+  );
+  const transforms = [new THREE.Matrix4(), new THREE.Matrix4().makeTranslation(5, 0, 0)];
+  const instanced = instancedFromModel(model, transforms, true, true);
+  const batches = instanced.children.filter((child) => child instanceof THREE.BatchedMesh);
+  expect(batches).toHaveLength(2);
+  expect(batches[0].sortObjects).toBe(false);
+  expect(batches[1].sortObjects).toBe(true);
+});
+
+it("vertex-color batches untextured car body meshes and merges multi-part wheels per pivot", () => {
+  const root = new THREE.Group();
+  const car = new THREE.Group();
+  car.name = "car:batch-fixture";
+  const bodyA = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0xaa2222, roughness: 0.4, metalness: 0.1 }),
+  );
+  const bodyB = new THREE.Mesh(
+    new THREE.BoxGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x2222aa, roughness: 0.4, metalness: 0.1 }),
+  );
+  bodyB.position.x = 1;
+  const wheel = new THREE.Group();
+  wheel.name = "wheel_front_left";
+  wheel.userData.tire_radius = 0.35;
+  wheel.add(
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0x111111 })),
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0xcccccc })),
+  );
+  car.add(bodyA, bodyB, wheel);
+  root.add(car);
+  registerLibrary(root);
+  const registered = getModel("car:batch-fixture")!;
+  const wheelPivot = registered.getObjectByName("wheel_front_left")!;
+  expect(meshesOf(wheelPivot)).toHaveLength(1);
+  expect(wheelPivot.userData.tire_radius).toBe(0.35);
+  const bodyMeshes = registered.children.filter((child) => child instanceof THREE.Mesh);
+  expect(bodyMeshes).toHaveLength(1);
+  expect((bodyMeshes[0].material as THREE.MeshStandardMaterial).vertexColors).toBe(true);
 });

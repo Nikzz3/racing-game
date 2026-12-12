@@ -132,22 +132,38 @@ export class PacerOverlay {
   }
 }
 
+// Shared ghosted materials cached by source material so multiple pacers never
+// clone materials per instance or trigger shader recompiles mid-race.
+const ghostMaterials = new WeakMap<THREE.Material, THREE.Material>();
+
 // The Pacer keeps its car's real colours and reads as a ghost purely through
 // translucency, so it never looks like a differently painted opponent.
-function ghosted(m: THREE.Material): THREE.Material {
+function ghosted(m: THREE.Material, shared: boolean): THREE.Material {
+  if (shared) {
+    const cached = ghostMaterials.get(m);
+    if (cached) return cached;
+  }
   const cloned = m.clone();
   cloned.transparent = true;
   cloned.opacity = PACER_OPACITY;
   cloned.depthWrite = false;
+  cloned.side = THREE.FrontSide;
+  if (shared) ghostMaterials.set(m, cloned);
   return cloned;
 }
 
 /** A Pacer's translucent car with `badge` floating above it; release it with disposePacerMesh. */
 export function createPacerMesh(driverName: string, variant: Variant, badge: string): THREE.Group {
-  const group = createCarMesh(driverName, undefined, variant);
+  const group = createCarMesh(driverName, undefined, variant, {
+    contactShadow: false,
+    numberPlate: false,
+  });
   group.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    obj.material = Array.isArray(obj.material) ? obj.material.map(ghosted) : ghosted(obj.material);
+    const shared = !obj.userData.owned;
+    obj.material = Array.isArray(obj.material)
+      ? obj.material.map((m) => ghosted(m, shared))
+      : ghosted(obj.material, shared);
     obj.castShadow = false;
     obj.receiveShadow = false;
   });
@@ -163,14 +179,15 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
   return group;
 }
 
-// Every material on a Pacer is a per-instance clone, unlike a plain car's
-// shared Blender materials, so dispose them all along with the badge and the
-// fallback car's own geometry.
+// Library pacer materials are shared in `ghostMaterials` and never disposed per pacer.
+// Only the fallback car's owned geometry/material and the badge Sprite belong to this instance.
 export function disposePacerMesh(mesh: THREE.Group): void {
   mesh.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
-      if (obj.userData.owned) obj.geometry.dispose();
-      disposeMaterials(obj.material);
+      if (obj.userData.owned) {
+        obj.geometry.dispose();
+        disposeMaterials(obj.material);
+      }
     } else if (obj instanceof THREE.Sprite) {
       obj.material.map?.dispose();
       obj.material.dispose();

@@ -15,6 +15,13 @@ interface Sample {
   speed: number;
   spawns: number;
 }
+interface MutableCarObstacle {
+  x: number;
+  z: number;
+  heading: number;
+  speed: number;
+  readonly side: 1 | -1;
+}
 interface RemoteCar {
   mesh: THREE.Group;
   variant: Variant;
@@ -25,6 +32,9 @@ interface RemoteCar {
   speed: number;
   /** Whether the local car collides with it this frame; see `obstacles()`. */
   solid: boolean;
+  /** Reusable per-frame output records to avoid allocations in positions()/obstacles(). */
+  position: RemotePosition;
+  obstacle: MutableCarObstacle;
 }
 export interface RemotePosition {
   id: string;
@@ -71,6 +81,9 @@ function record(samples: Sample[], sample: Sample): void {
 /** Buffer each remote car's states so it moves continuously between them. */
 export class RemotePlayers {
   private readonly cars = new Map<string, RemoteCar>();
+  private readonly present = new Set<string>();
+  private readonly positionBuffer: RemotePosition[] = [];
+  private readonly obstacleBuffer: CarObstacle[] = [];
   private racing: ReadonlySet<string> | null = null;
 
   constructor(
@@ -85,15 +98,15 @@ export class RemotePlayers {
    * does not send one.
    */
   onSnapshot(players: PlayerSnapshot[], t: number): void {
-    const present = new Set<string>();
+    this.present.clear();
     for (const player of players) {
       if (player.id === this.myId) continue;
-      present.add(player.id);
+      this.present.add(player.id);
       const { x, z, rot, speed, spawns } = player;
       record(this.car(player).samples, { t: player.t ?? t, seen: t, x, z, rot, speed, spawns });
     }
     for (const id of this.cars.keys()) {
-      if (!present.has(id)) this.removeCar(id);
+      if (!this.present.has(id)) this.removeCar(id);
     }
   }
 
@@ -114,7 +127,12 @@ export class RemotePlayers {
     const renderT = serverNow - INTERPOLATION_DELAY_MS;
     for (const [id, car] of this.cars) {
       const { mesh, samples } = car;
-      mesh.visible = this.drawn(id);
+      const visible = this.drawn(id);
+      mesh.visible = visible;
+      if (!visible) {
+        car.solid = false;
+        continue;
+      }
       // The last state at or before the render time and the one after it, or
       // the first two (clamped) or the last two (extrapolated).
       let index = samples.length - 1;
@@ -157,9 +175,15 @@ export class RemotePlayers {
 
   /** Where each remote car is drawn this frame, after interpolation. */
   positions(): RemotePosition[] {
-    return [...this.cars].flatMap(([id, { mesh, speed }]) =>
-      this.drawn(id) ? [{ id, x: mesh.position.x, z: mesh.position.z, speed }] : [],
-    );
+    this.positionBuffer.length = 0;
+    for (const [id, car] of this.cars) {
+      if (!this.drawn(id)) continue;
+      car.position.x = car.mesh.position.x;
+      car.position.z = car.mesh.position.z;
+      car.position.speed = car.speed;
+      this.positionBuffer.push(car.position);
+    }
+    return this.positionBuffer;
   }
 
   /** Where a remote car is drawn this frame, or null while it is not. */
@@ -178,19 +202,16 @@ export class RemotePlayers {
    * position — passes through instead of shoving the local car.
    */
   obstacles(): CarObstacle[] {
-    return [...this.cars].flatMap(([id, { mesh, speed, solid }]) =>
-      solid && this.drawn(id)
-        ? [
-            {
-              x: mesh.position.x,
-              z: mesh.position.z,
-              heading: mesh.rotation.y,
-              speed,
-              side: id < this.myId ? (1 as const) : (-1 as const),
-            },
-          ]
-        : [],
-    );
+    this.obstacleBuffer.length = 0;
+    for (const [id, car] of this.cars) {
+      if (!car.solid || !this.drawn(id)) continue;
+      car.obstacle.x = car.mesh.position.x;
+      car.obstacle.z = car.mesh.position.z;
+      car.obstacle.heading = car.mesh.rotation.y;
+      car.obstacle.speed = car.speed;
+      this.obstacleBuffer.push(car.obstacle);
+    }
+    return this.obstacleBuffer;
   }
 
   resolvedVariants(): Record<string, Variant> {
@@ -217,6 +238,14 @@ export class RemotePlayers {
       samples: existing?.samples ?? [],
       speed: player.speed,
       solid: false,
+      position: { id: player.id, x: player.x, z: player.z, speed: player.speed },
+      obstacle: {
+        x: player.x,
+        z: player.z,
+        heading: player.rot,
+        speed: player.speed,
+        side: player.id < this.myId ? 1 : -1,
+      },
     };
     this.cars.set(player.id, car);
     this.scene.add(mesh);

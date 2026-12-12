@@ -6,30 +6,50 @@ import { animateCar, createCarMesh } from "./car";
 import { createAssetLoader, getMaterial, getModel, registerLibrary } from "./models";
 import { garageBayX } from "../ui/garage-camera";
 
+// Node cannot decode browser images. Validate their embedded bytes, then leave
+// pixel decoding to the browser check while these tests exercise real meshes.
+async function validateTexture(
+  parser: {
+    json: {
+      textures: { source?: number; extensions?: { EXT_texture_webp?: { source: number } } }[];
+      images: { bufferView?: number; mimeType?: string }[];
+    };
+    getDependency: (type: string, index: number) => Promise<ArrayBuffer>;
+  },
+  index: number,
+): Promise<THREE.Texture> {
+  const definition = parser.json.textures[index];
+  const sourceIndex = definition.extensions?.EXT_texture_webp?.source ?? definition.source;
+  expect(sourceIndex).toBeTypeOf("number");
+  const image = parser.json.images[sourceIndex!];
+  expect(image.bufferView).toBeTypeOf("number");
+  expect(["image/png", "image/jpeg", "image/webp"]).toContain(image.mimeType);
+  const imageBytes = await parser.getDependency("bufferView", image.bufferView!);
+  const bytesView = new Uint8Array(imageBytes);
+  if (image.mimeType === "image/png") {
+    expect(Array.from(bytesView.slice(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  } else if (image.mimeType === "image/jpeg") {
+    expect(Array.from(bytesView.slice(0, 3))).toEqual([255, 216, 255]);
+  } else {
+    expect(Array.from(bytesView.slice(0, 4))).toEqual([82, 73, 70, 70]);
+  }
+  return new THREE.Texture();
+}
+
 beforeAll(async () => {
   const bytes = await readFile(
     new URL("../../public/models/rework/sunset-ridge.glb", import.meta.url),
   );
   const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  // Node cannot decode browser images. Validate their embedded bytes, then leave
-  // pixel decoding to the browser check while these tests exercise real meshes.
-  const loader = createAssetLoader().register((parser) => ({
-    name: "test-embedded-textures",
-    async loadTexture(index) {
-      const definition = parser.json.textures[index];
-      const image = parser.json.images[definition.source];
-      expect(image.bufferView).toBeTypeOf("number");
-      expect(["image/png", "image/jpeg"]).toContain(image.mimeType);
-      const imageBytes = await parser.getDependency("bufferView", image.bufferView);
-      const signature = Array.from(
-        new Uint8Array(imageBytes).slice(0, image.mimeType === "image/png" ? 8 : 3),
-      );
-      expect(signature).toEqual(
-        image.mimeType === "image/png" ? [137, 80, 78, 71, 13, 10, 26, 10] : [255, 216, 255],
-      );
-      return new THREE.Texture();
-    },
-  }));
+  const loader = createAssetLoader()
+    .register((parser) => ({
+      name: "EXT_texture_webp",
+      loadTexture: (index: number) => validateTexture(parser, index),
+    }))
+    .register((parser) => ({
+      name: "test-embedded-textures",
+      loadTexture: (index: number) => validateTexture(parser, index),
+    }));
   const { scene } = await loader.parseAsync(buffer, "");
   registerLibrary(scene);
   // Tracks drawn after the split ship as their own file, loaded the way preloadModels does.
@@ -72,10 +92,10 @@ describe("Blender asset integration", () => {
     getModel(`car:${variant}`)!.traverse((part) => {
       if (part instanceof THREE.Mesh) triangles += part.geometry.index!.count / 3;
     });
-    expect(triangles).toBeLessThan(100_000);
+    expect(triangles).toBeLessThan(30_000);
   });
 
-  it("draws the race-future body, outside its turning wheels, in one mesh per opaque surface", () => {
+  it("batches race-future's opaque body surfaces and collapses multi-part wheels to 4 draws", () => {
     const surfaces: THREE.Material[] = [];
     const visit = (node: THREE.Object3D): void => {
       if (node.name.startsWith("wheel_")) return;
@@ -83,8 +103,40 @@ describe("Blender asset integration", () => {
       node.children.forEach(visit);
     };
     visit(getModel("car:race-future")!);
-    expect(surfaces.length).toBeGreaterThan(20);
-    expect(new Set(surfaces).size).toBe(surfaces.length);
+    expect(surfaces.length).toBeGreaterThan(5);
+    expect(surfaces.length).toBeLessThanOrEqual(16);
+
+    for (const variant of ["race", "race-future"] as const) {
+      let wheelDraws = 0;
+      getModel(`car:${variant}`)!.traverse((node) => {
+        if (!node.name.startsWith("wheel_") || node instanceof THREE.Mesh) return;
+        let meshes = 0;
+        node.traverse((part) => {
+          if (part instanceof THREE.Mesh) meshes++;
+        });
+        expect(meshes, `${variant} ${node.name} should merge into one draw`).toBe(1);
+        wheelDraws += meshes;
+      });
+      expect(wheelDraws).toBe(4);
+    }
+  });
+
+  it("shares one MeshLambertMaterial across static untextured tree models", () => {
+    const mats = [
+      "tree_default",
+      "tree_detailed",
+      "tree_oak",
+      "tree_pineDefaultA",
+      "tree_pineDefaultB",
+    ].map((name) => {
+      let mat: THREE.Material | undefined;
+      getModel(`nature:${name}`)!.traverse((part) => {
+        if (part instanceof THREE.Mesh) mat = part.material as THREE.Material;
+      });
+      expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
+      return mat;
+    });
+    expect(new Set(mats).size).toBe(1);
   });
 
   it.each(CAR_VARIANTS)("avoids a full-scene refraction pass for %s glass", (variant) => {

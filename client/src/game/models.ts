@@ -7,11 +7,16 @@ import { renderQuality } from "./quality";
 
 const library = new Map<string, THREE.Group>();
 const materials = new Map<string, THREE.MeshStandardMaterial>();
+const natureMaterials = new Map<string, THREE.Material>();
+const carBatchedMaterials = new Map<string, THREE.MeshStandardMaterial>();
+const wheelBatchedMaterials = new Map<THREE.Side, THREE.MeshStandardMaterial>();
 const textures = new Set<THREE.Texture>();
 let ready = false;
 let pending: Promise<void> | undefined;
 // Resolved against Vite's base so the packaged desktop build (base "./") can load it too.
 const ASSET_LIBRARY_URL = `${import.meta.env.BASE_URL}models/rework/sunset-ridge.glb`;
+/** Tracks bundled inside the main library GLB; newer tracks ship as their own file. */
+const LIBRARY_TRACKS = new Set(["sunset-ridge", "stormhaven"]);
 
 /** The library's geometry is meshopt-compressed by `npm run optimize:glb -w client`. */
 export function createAssetLoader(): GLTFLoader {
@@ -68,9 +73,107 @@ export function setTextureAnisotropy(level: number): void {
   for (const texture of textures) texture.anisotropy = level;
 }
 
+function isUntextured(material: THREE.MeshStandardMaterial): boolean {
+  return (
+    !material.map &&
+    !material.normalMap &&
+    !material.roughnessMap &&
+    !material.metalnessMap &&
+    !material.emissiveMap &&
+    !material.aoMap
+  );
+}
+
+/** Dequantizes integer/normalized position & normal buffers to Float32 before applying
+ * transforms, because Three's BufferAttribute.applyMatrix4 clamps normalized Int16 to [-1, 1]. */
+function dequantizeClone(source: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geometry = source.clone();
+  for (const name of ["position", "normal"] as const) {
+    const attr = geometry.getAttribute(name);
+    if (!attr || (attr.array instanceof Float32Array && !attr.normalized)) continue;
+    const data = new Float32Array(attr.count * attr.itemSize);
+    for (let index = 0; index < attr.count; index++) {
+      data[index * 3] = attr.getX(index);
+      data[index * 3 + 1] = attr.getY(index);
+      data[index * 3 + 2] = attr.getZ(index);
+    }
+    geometry.setAttribute(name, new THREE.BufferAttribute(data, attr.itemSize));
+  }
+  return geometry;
+}
+
+function bakeVertexColor(
+  geometry: THREE.BufferGeometry,
+  tint: THREE.Color,
+  multiplyExisting: boolean,
+): void {
+  const count = geometry.attributes.position.count;
+  const colors = new Float32Array(count * 3);
+  const existing = multiplyExisting ? geometry.getAttribute("color") : undefined;
+  for (let index = 0; index < count; index++) {
+    colors[index * 3] = tint.r * (existing?.getX(index) ?? 1);
+    colors[index * 3 + 1] = tint.g * (existing?.getY(index) ?? 1);
+    colors[index * 3 + 2] = tint.b * (existing?.getZ(index) ?? 1);
+  }
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+}
+
+function ensureIndexed(geometry: THREE.BufferGeometry): void {
+  if (geometry.index) return;
+  const count = geometry.attributes.position.count;
+  const indices = count > 65535 ? new Uint32Array(count) : new Uint16Array(count);
+  for (let i = 0; i < count; i++) indices[i] = i;
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+}
+
+function sharedNatureMaterial(
+  source: THREE.MeshStandardMaterial,
+  vertexColors: boolean,
+): THREE.Material {
+  if (isUntextured(source)) {
+    const colorHex = vertexColors ? 0xffffff : source.color.getHex();
+    const key = [
+      "lambert",
+      colorHex,
+      source.emissive.getHex(),
+      source.emissiveIntensity,
+      source.opacity,
+      source.alphaTest,
+      source.side,
+      source.flatShading,
+      vertexColors,
+    ].join(",");
+    const cached = natureMaterials.get(key);
+    if (cached) return cached;
+    const material = new THREE.MeshLambertMaterial({
+      color: colorHex,
+      emissive: source.emissive.clone(),
+      emissiveIntensity: source.emissiveIntensity,
+      opacity: source.opacity,
+      alphaTest: source.alphaTest,
+      side: source.side,
+      flatShading: source.flatShading,
+      vertexColors,
+    });
+    natureMaterials.set(key, material);
+    return material;
+  }
+  const key = `standard|${materialBatchKey(source)}|${vertexColors}`;
+  const cached = natureMaterials.get(key);
+  if (cached) return cached;
+  const material = source.clone();
+  if (vertexColors) {
+    material.color.set(0xffffff);
+    material.vertexColors = true;
+  }
+  natureMaterials.set(key, material);
+  return material;
+}
+
 /** Nature is static. Bake diffuse tints into linear vertex colors so equivalent
  * surfaces share one draw per spatial batch, in both the color and shadow passes.
- * The resulting geometry/material live with the reusable asset library. */
+ * Static untextured nature switches to shared MeshLambertMaterial, skipping PBR IBL
+ * on hundreds of scattered trees, rocks and grass clumps. */
 function batchNatureSurfaces(model: THREE.Group): void {
   const batches = new Map<string, BatchableMesh[]>();
   model.traverseVisible((part) => {
@@ -81,27 +184,22 @@ function batchNatureSurfaces(model: THREE.Group): void {
     else batches.set(key, [part]);
   });
   for (const parts of batches.values()) {
-    if (parts.length < 2) continue;
-    const geometries = parts.map((part) => {
-      const geometry = part.geometry.clone().applyMatrix4(part.matrixWorld);
-      const count = geometry.attributes.position.count;
-      const colors = new Float32Array(count * 3);
-      const existing = part.material.vertexColors ? geometry.getAttribute("color") : undefined;
-      const tint = part.material.color;
-      for (let index = 0; index < count; index++) {
-        colors[index * 3] = tint.r * (existing?.getX(index) ?? 1);
-        colors[index * 3 + 1] = tint.g * (existing?.getY(index) ?? 1);
-        colors[index * 3 + 2] = tint.b * (existing?.getZ(index) ?? 1);
+    if (parts.length === 1) {
+      if (isUntextured(parts[0].material)) {
+        const single: THREE.Mesh = parts[0];
+        single.material = sharedNatureMaterial(parts[0].material, parts[0].material.vertexColors);
       }
-      geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      continue;
+    }
+    const geometries = parts.map((part) => {
+      const geometry = dequantizeClone(part.geometry).applyMatrix4(part.matrixWorld);
+      bakeVertexColor(geometry, part.material.color, part.material.vertexColors);
       return geometry;
     });
     const geometry = mergeGeometries(geometries);
     for (const source of geometries) source.dispose();
     if (!geometry) continue;
-    const material = parts[0].material.clone();
-    material.color.set(0xffffff);
-    material.vertexColors = true;
+    const material = sharedNatureMaterial(parts[0].material, true);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = `${model.name}:batched`;
     mesh.castShadow = true;
@@ -112,25 +210,145 @@ function batchNatureSurfaces(model: THREE.Group): void {
   }
 }
 
-/** A car moves as a whole and only its wheels turn, so the rest of its body draws once
- * per shared surface. Coachwork keeps its tag, so it stays apart from the interior. */
-function mergeCarBody(car: THREE.Group): void {
-  const batches = new Map<string, BatchableMesh[]>();
-  car.traverseVisible((part) => {
-    if (!isBatchable(part) || insideWheel(part)) return;
-    const key = `${part.material.uuid}|${geometryLayoutKey(part.geometry)}|${isBodywork(part)}`;
-    const batch = batches.get(key);
-    if (batch) batch.push(part);
-    else batches.set(key, [part]);
+/** Materials modified individually by `carFinish()` in `car.ts` or emissive lamps stay distinct. */
+function isSpecialCarMaterial(material: THREE.MeshStandardMaterial): boolean {
+  return (
+    material.name.endsWith(" Optics") ||
+    /Brakelight|StopLightRed/.test(material.name) ||
+    / (Glass|WindowGlassMat)$/.test(material.name) ||
+    (material instanceof THREE.MeshPhysicalMaterial && material.clearcoat > 0) ||
+    (material.emissive.getHex() !== 0 && material.emissiveIntensity !== 0)
+  );
+}
+
+function isHeadlight(part: THREE.Object3D): boolean {
+  return Boolean(
+    part.name.includes("Warm_headlights") || part.parent?.name.includes("Warm_headlights"),
+  );
+}
+
+function sharedCarVertexColorMaterial(
+  source: THREE.MeshStandardMaterial,
+): THREE.MeshStandardMaterial {
+  const key = materialBatchKey(source);
+  const cached = carBatchedMaterials.get(key);
+  if (cached) return cached;
+  const material = source.clone();
+  material.color.set(0xffffff);
+  material.vertexColors = true;
+  carBatchedMaterials.set(key, material);
+  return material;
+}
+
+function sharedWheelMaterial(side: THREE.Side): THREE.MeshStandardMaterial {
+  const cached = wheelBatchedMaterials.get(side);
+  if (cached) return cached;
+  const material = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.45,
+    metalness: 0.35,
+    side,
   });
-  for (const parts of batches.values()) {
+  wheelBatchedMaterials.set(side, material);
+  return material;
+}
+
+const WHEEL_TIRE_COLOR = new THREE.Color(0x1c1c1c);
+const WHEEL_DISC_COLOR = new THREE.Color(0x7a7e82);
+
+function wheelPartColor(material: THREE.MeshStandardMaterial): THREE.Color {
+  if (!material.map) return material.color;
+  if (/tire/i.test(material.name)) return WHEEL_TIRE_COLOR;
+  if (/disc|brake/i.test(material.name)) return WHEEL_DISC_COLOR;
+  return material.color;
+}
+
+/** Collapses multi-mesh wheels (e.g. race & race-future) into one vertex-colored mesh per
+ * `wheel_*` pivot so each car issues at most 4 wheel draws while keeping wheel pivots intact. */
+function mergeCarWheels(car: THREE.Group): void {
+  const wheels: THREE.Object3D[] = [];
+  car.traverse((node) => {
+    if (node.name.startsWith("wheel_") && !(node instanceof THREE.Mesh)) wheels.push(node);
+  });
+  const inverseWheel = new THREE.Matrix4();
+  const localMatrix = new THREE.Matrix4();
+  for (const wheel of wheels) {
+    const parts: BatchableMesh[] = [];
+    wheel.traverseVisible((part) => {
+      if (isBatchable(part)) parts.push(part);
+    });
     if (parts.length < 2) continue;
-    const geometries = parts.map((part) => part.geometry.clone().applyMatrix4(part.matrixWorld));
+    inverseWheel.copy(wheel.matrixWorld).invert();
+    const geometries = parts.map((part) => {
+      const geometry = dequantizeClone(part.geometry);
+      for (const attr of Object.keys(geometry.attributes)) {
+        if (attr !== "position" && attr !== "normal" && attr !== "color") {
+          geometry.deleteAttribute(attr);
+        }
+      }
+      ensureIndexed(geometry);
+      localMatrix.multiplyMatrices(inverseWheel, part.matrixWorld);
+      geometry.applyMatrix4(localMatrix);
+      bakeVertexColor(
+        geometry,
+        wheelPartColor(part.material),
+        !part.material.map && part.material.vertexColors,
+      );
+      return geometry;
+    });
     const geometry = mergeGeometries(geometries);
     for (const source of geometries) source.dispose();
     if (!geometry) continue;
-    const mesh = new THREE.Mesh(geometry, parts[0].material);
-    mesh.name = `${car.name}:${parts[0].material.name}`;
+    const mesh = new THREE.Mesh(geometry, sharedWheelMaterial(parts[0].material.side));
+    mesh.name = `${car.name}:${wheel.name}`;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    for (const part of parts) part.removeFromParent();
+    // Drop now-empty child containers left behind inside the wheel pivot.
+    for (let i = wheel.children.length - 1; i >= 0; i--) {
+      const child = wheel.children[i];
+      if (child.children.length === 0 && !(child instanceof THREE.Mesh)) {
+        child.removeFromParent();
+      }
+    }
+    wheel.add(mesh);
+    mesh.updateMatrixWorld(true);
+  }
+}
+
+/** A car moves as a whole and only its wheels turn, so the rest of its body draws once
+ * per shared surface (with untextured opaque parts vertex-color batched by shading inputs).
+ * Coachwork keeps its tag and headlight assemblies keep their name. */
+function mergeCarBody(car: THREE.Group): void {
+  const batches = new Map<string, { parts: BatchableMesh[]; bakeColor: boolean }>();
+  car.traverseVisible((part) => {
+    if (!isBatchable(part) || insideWheel(part)) return;
+    const bakeColor = isUntextured(part.material) && !isSpecialCarMaterial(part.material);
+    const key = bakeColor
+      ? `vc|${materialBatchKey(part.material)}|${geometryLayoutKey(part.geometry)}|${isBodywork(part)}|${isHeadlight(part)}`
+      : `mat|${part.material.uuid}|${geometryLayoutKey(part.geometry)}|${isBodywork(part)}|${isHeadlight(part)}`;
+    const batch = batches.get(key);
+    if (batch) batch.parts.push(part);
+    else batches.set(key, { parts: [part], bakeColor });
+  });
+  for (const { parts, bakeColor } of batches.values()) {
+    if (parts.length < 2) continue;
+    const geometries = parts.map((part) => {
+      const geometry = dequantizeClone(part.geometry).applyMatrix4(part.matrixWorld);
+      ensureIndexed(geometry);
+      if (bakeColor) bakeVertexColor(geometry, part.material.color, part.material.vertexColors);
+      return geometry;
+    });
+    const geometry = mergeGeometries(geometries);
+    for (const source of geometries) source.dispose();
+    if (!geometry) continue;
+    const material = bakeColor
+      ? sharedCarVertexColorMaterial(parts[0].material)
+      : parts[0].material;
+    const mesh = new THREE.Mesh(geometry, material);
+    const headlightTag = isHeadlight(parts[0]) ? "Warm_headlights:" : "";
+    mesh.name = `${car.name}:${headlightTag}${parts[0].material.name}`;
     mesh.userData.authored_bodywork = isBodywork(parts[0]);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -138,6 +356,7 @@ function mergeCarBody(car: THREE.Group): void {
     car.add(mesh);
     mesh.updateMatrixWorld(true);
   }
+  mergeCarWheels(car);
 }
 
 function insideWheel(part: THREE.Object3D): boolean {
@@ -165,9 +384,11 @@ function isBatchable(part: THREE.Object3D): part is BatchableMesh {
 /** The shading inputs that must match for two surfaces to share a material.
  * The diffuse colour is deliberately absent: it is baked into vertex colours. */
 function materialBatchKey(material: THREE.MeshStandardMaterial): string {
+  const clearcoat = material instanceof THREE.MeshPhysicalMaterial ? material.clearcoat : 0;
   return [
     material.roughness,
     material.metalness,
+    clearcoat,
     material.emissive.getHex(),
     material.emissiveIntensity,
     material.opacity,
@@ -183,12 +404,14 @@ function materialBatchKey(material: THREE.MeshStandardMaterial): string {
   ].join(",");
 }
 
-/** Attribute layouts must match for merging (UVs, normals, tangents, etc.). */
+/** Attribute layouts must match for merging (UVs, normals, tangents, etc.).
+ * Position and normal are dequantized to Float32 before merging, so their storage type matches. */
 function geometryLayoutKey(geometry: THREE.BufferGeometry): string {
   const layout = Object.entries(geometry.attributes)
-    .map(
-      ([name, attribute]) =>
-        `${name}:${attribute.itemSize}:${attribute.normalized}:${attribute.array.constructor.name}`,
+    .map(([name, attribute]) =>
+      name === "position" || name === "normal"
+        ? `${name}:${attribute.itemSize}:false:Float32Array`
+        : `${name}:${attribute.itemSize}:${attribute.normalized}:${attribute.array.constructor.name}`,
     )
     .sort()
     .join(";");
@@ -212,18 +435,31 @@ export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void
     onProgress(loadProgress);
     if (!ready) loadObservers.add(onProgress);
   }
-  return (pending ??= createAssetLoader()
-    .loadAsync(ASSET_LIBRARY_URL, (event) =>
-      reportLoad({
-        phase: "loading",
-        loaded: event.loaded,
-        total: event.lengthComputable ? event.total : 0,
-      }),
-    )
+  if (pending) return pending;
+  const libraryLoad = createAssetLoader().loadAsync(ASSET_LIBRARY_URL, (event) =>
+    reportLoad({
+      phase: "loading",
+      loaded: event.loaded,
+      total: event.lengthComputable ? event.total : 0,
+    }),
+  );
+  // Start downloading standalone track files in parallel with the main asset library;
+  // they are registered only after registerLibrary(scene) so material sharing stays intact.
+  const trackLoader = createAssetLoader();
+  const prefetchedTracks = new Map(
+    TRACKS.filter((track) => !LIBRARY_TRACKS.has(track.id)).map((track) => {
+      const promise = trackLoader.loadAsync(
+        `${import.meta.env.BASE_URL}models/tracks/${track.id}.glb`,
+      );
+      promise.catch(() => {});
+      return [track.id, promise] as const;
+    }),
+  );
+  return (pending = libraryLoad
     .then(async ({ scene }) => {
       reportLoad({ ...loadProgress, phase: "preparing" });
       registerLibrary(scene);
-      await loadTrackFiles();
+      await loadTrackFiles(prefetchedTracks);
       reportLoad({ ...loadProgress, phase: "ready" });
     })
     .catch((error: unknown) => {
@@ -239,13 +475,14 @@ export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void
  * (`assets/blender/track_tools.py`); register any track the library lacks. A file
  * that fails to load fails the preload like the library does, so the loading screen
  * offers its retry instead of racing on an untextured emergency road. */
-async function loadTrackFiles(): Promise<void> {
+async function loadTrackFiles(
+  prefetched: ReadonlyMap<string, Promise<{ scene: THREE.Group }>>,
+): Promise<void> {
   const loader = createAssetLoader();
   await Promise.all(
     TRACKS.filter((track) => !library.has(`track:${track.id}`)).map(async (track) => {
-      const { scene } = await loader.loadAsync(
-        `${import.meta.env.BASE_URL}models/tracks/${track.id}.glb`,
-      );
+      const { scene } = await (prefetched.get(track.id) ??
+        loader.loadAsync(`${import.meta.env.BASE_URL}models/tracks/${track.id}.glb`));
       registerLibrary(scene);
     }),
   );
@@ -298,6 +535,7 @@ export function instancedFromModel(
         geometry.index?.count ?? 0,
         part.material,
       );
+      if (!part.material.transparent) batch.sortObjects = false;
       const id = batch.addGeometry(geometry);
       for (const transform of transforms)
         batch.setMatrixAt(

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { CAR_VARIANTS, type Variant } from "@racing/shared";
 import { hashString } from "../util";
 import { getModel } from "./models";
+import { renderQuality } from "./quality";
 
 const COLORS = [0xd65b34, 0x4b7e9d, 0x688b56, 0xd2ac4a, 0x987caa, 0xb77b42, 0x438d86, 0xcc8591];
 interface MovingParts {
@@ -13,6 +14,10 @@ interface BodyFit {
   scale: number;
   lift: number;
 }
+export interface CarMeshOptions {
+  contactShadow?: boolean;
+  numberPlate?: boolean;
+}
 // Exact bounds visit every vertex, which takes milliseconds per car and far
 // longer for the densest models. Library models never change, so fit each once
 // instead of stalling a frame whenever a car spawns mid-race.
@@ -20,66 +25,161 @@ const bodyFits = new WeakMap<THREE.Object3D, BodyFit>();
 
 // Keep the library untouched. Cars of one model (including the precompile
 // template) can all use the same finish, but the front and rear share an
-// optics atlas and need different illumination.
-const finishes = new WeakMap<THREE.Material, THREE.Material>();
-const headlamps = new WeakMap<THREE.Material, THREE.Material>();
+// optics atlas and need different illumination, and medium/low tiers drop
+// clearcoat onto MeshStandardMaterial to skip the physical clearcoat BRDF.
+const finishesHigh = new WeakMap<THREE.Material, THREE.Material>();
+const finishesStandard = new WeakMap<THREE.Material, THREE.Material>();
+const headlampsHigh = new WeakMap<THREE.Material, THREE.Material>();
+const headlampsStandard = new WeakMap<THREE.Material, THREE.Material>();
+
+function downgradePhysicalMaterial(source: THREE.MeshPhysicalMaterial): THREE.MeshStandardMaterial {
+  const standard = new THREE.MeshStandardMaterial({
+    name: source.name,
+    color: source.color.clone(),
+    roughness: source.roughness,
+    metalness: source.metalness,
+    map: source.map,
+    normalMap: source.normalMap,
+    normalScale: source.normalScale.clone(),
+    roughnessMap: source.roughnessMap,
+    metalnessMap: source.metalnessMap,
+    aoMap: source.aoMap,
+    aoMapIntensity: source.aoMapIntensity,
+    emissive: source.emissive.clone(),
+    emissiveMap: source.emissiveMap,
+    emissiveIntensity: source.emissiveIntensity,
+    transparent: source.transparent,
+    opacity: source.opacity,
+    alphaTest: source.alphaTest,
+    depthWrite: source.depthWrite,
+    side: source.side,
+    vertexColors: source.vertexColors,
+    flatShading: source.flatShading,
+  });
+  return standard;
+}
+
 function carFinish(source: THREE.Material, front: boolean): THREE.Material {
   if (!(source instanceof THREE.MeshStandardMaterial)) return source;
-  const cache = front ? headlamps : finishes;
+  const highQuality = renderQuality().tier === "high";
+  const cache = front
+    ? highQuality
+      ? headlampsHigh
+      : headlampsStandard
+    : highQuality
+      ? finishesHigh
+      : finishesStandard;
   const cached = cache.get(source);
   if (cached) return cached;
-  const material = source.clone();
-  if (material.name.endsWith(" Optics")) {
+  const isClearcoat = source instanceof THREE.MeshPhysicalMaterial && source.clearcoat > 0;
+  const isOptics = source.name.endsWith(" Optics");
+  const isBrake = /Brakelight|StopLightRed/.test(source.name);
+  const isGlass = / (Glass|WindowGlassMat)$/.test(source.name);
+  if (!isOptics && !isBrake && !isGlass && !isClearcoat) {
+    cache.set(source, source);
+    return source;
+  }
+  const material: THREE.MeshStandardMaterial =
+    !highQuality && source instanceof THREE.MeshPhysicalMaterial
+      ? downgradePhysicalMaterial(source)
+      : source.clone();
+  if (isOptics) {
     // The atlas includes reversing and indicator lenses. Only light the red
     // channel at the back, leaving the other lenses to catch ambient light.
     if (front) material.emissive.setRGB(1.2, 1.3, 1.45);
     else material.emissive.setRGB(1.45, 0.08, 0.03);
-  } else if (/Brakelight|StopLightRed/.test(material.name)) {
+  } else if (isBrake) {
     material.emissiveIntensity = 5;
-  } else if (/ (Glass|WindowGlassMat)$/.test(material.name)) {
+  } else if (isGlass) {
     material.color.setHex(0x587281);
     material.roughness = 0.055;
     material.metalness = 0.86;
-  } else if (material instanceof THREE.MeshPhysicalMaterial && material.clearcoat > 0) {
-    material.clearcoat = 1;
-    material.clearcoatRoughness = 0.09;
+  } else if (isClearcoat) {
+    if (material instanceof THREE.MeshPhysicalMaterial) {
+      material.clearcoat = 1;
+      material.clearcoatRoughness = 0.09;
+    }
     if (material.name === "hatchback-sports Body") {
       material.color.setHex(0xffad59);
       material.metalness = 0.42;
     }
-  } else {
-    cache.set(source, source);
-    return source;
   }
   cache.set(source, material);
   return material;
 }
 
-/** Occlusion under the chassis and tires, including when shadow maps are off. */
-function contactShadow(): THREE.Mesh {
-  const geometry = new THREE.PlaneGeometry(3.4, 4.2, 20, 24);
-  const position = geometry.getAttribute("position");
-  const colors = [];
-  for (let i = 0; i < position.count; i++) {
-    const x = Math.abs(position.getX(i));
-    const z = Math.abs(position.getY(i));
-    const chassis =
-      (1 - THREE.MathUtils.smoothstep(x, 0.45, 1.65)) *
-      (1 - THREE.MathUtils.smoothstep(z, 1.2, 2.1));
-    const tire = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - 0.8, z - 1.34), 0.1, 0.45);
-    colors.push(0.003, 0.004, 0.006, Math.min(0.93, 0.81 * chassis + 0.45 * tire));
+const SHADOW_TEXTURE_SIZE = 64;
+let shadowTexture: THREE.CanvasTexture | null | undefined;
+
+function getContactShadowTexture(): THREE.CanvasTexture | null {
+  if (shadowTexture !== undefined) return shadowTexture;
+  if (typeof document === "undefined") return (shadowTexture = null);
+  const canvas = document.createElement("canvas");
+  canvas.width = SHADOW_TEXTURE_SIZE;
+  canvas.height = SHADOW_TEXTURE_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return (shadowTexture = null);
+  if (typeof ctx.createImageData === "function" && typeof ctx.putImageData === "function") {
+    const img = ctx.createImageData(SHADOW_TEXTURE_SIZE, SHADOW_TEXTURE_SIZE);
+    const { data } = img;
+    for (let py = 0; py < SHADOW_TEXTURE_SIZE; py++) {
+      const z = Math.abs((py + 0.5) / SHADOW_TEXTURE_SIZE - 0.5) * 4.2;
+      for (let px = 0; px < SHADOW_TEXTURE_SIZE; px++) {
+        const x = Math.abs((px + 0.5) / SHADOW_TEXTURE_SIZE - 0.5) * 3.4;
+        const chassis =
+          (1 - THREE.MathUtils.smoothstep(x, 0.45, 1.65)) *
+          (1 - THREE.MathUtils.smoothstep(z, 1.2, 2.1));
+        const tire = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - 0.8, z - 1.34), 0.1, 0.45);
+        const alpha = Math.min(0.93, 0.81 * chassis + 0.45 * tire);
+        const offset = (py * SHADOW_TEXTURE_SIZE + px) * 4;
+        data[offset] = 5;
+        data[offset + 1] = 7;
+        data[offset + 2] = 10;
+        data[offset + 3] = Math.round(alpha * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  } else if (typeof ctx.createRadialGradient === "function") {
+    const half = SHADOW_TEXTURE_SIZE / 2;
+    const gradient = ctx.createRadialGradient(half, half, 4, half, half, half);
+    gradient.addColorStop(0, "rgba(5, 7, 10, 0.9)");
+    gradient.addColorStop(0.7, "rgba(5, 7, 10, 0.5)");
+    gradient.addColorStop(1, "rgba(5, 7, 10, 0)");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, SHADOW_TEXTURE_SIZE, SHADOW_TEXTURE_SIZE);
+  } else {
+    return (shadowTexture = null);
   }
-  geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 4));
-  const shadow = new THREE.Mesh(
-    geometry,
-    new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  // Clear the raised paint on the grid and the curbs.
-  shadow.position.y = 0.085;
-  return shadow;
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return (shadowTexture = map);
 }
-const shadow = contactShadow();
+
+/** Occlusion under the chassis and tires, including when shadow maps are off.
+ * Rendered as a 2-triangle quad with a shared cached 64x64 radial-occlusion texture. */
+let shadow: THREE.Mesh | undefined;
+function getContactShadow(): THREE.Mesh {
+  if (shadow) return shadow;
+  const map = getContactShadowTexture();
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.4, 4.2, 1, 1),
+    map
+      ? new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false })
+      : new THREE.MeshBasicMaterial({
+          color: 0x05070a,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+        }),
+  );
+  mesh.name = "contact-shadow";
+  mesh.rotation.x = -Math.PI / 2;
+  // Clear the raised paint on the grid and the curbs.
+  mesh.position.y = 0.085;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return (shadow = mesh);
+}
 
 // Centre of each flat plate recess after fitting the car. The two racing
 // bodies and the SUV with its rear spare have no mount.
@@ -90,30 +190,36 @@ const PLATE_MOUNTS: Partial<Record<Variant, [height: number, depth: number]>> = 
   police: [0.815, 2.031],
   van: [0.55, 2.017],
 };
-let plate: THREE.Mesh | undefined;
-function numberPlate(): THREE.Mesh {
+let plate: THREE.Mesh | null | undefined;
+function getNumberPlate(): THREE.Mesh | null {
+  if (plate !== undefined) return plate;
+  if (typeof document === "undefined") return (plate = null);
   const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 136;
-  const ctx = canvas.getContext("2d")!;
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return (plate = null);
   ctx.fillStyle = "#10151b";
-  ctx.fillRect(0, 0, 512, 136);
+  ctx.fillRect(0, 0, 256, 64);
   ctx.strokeStyle = "#b4bbba";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(8, 8, 496, 120);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(4, 4, 248, 56);
   ctx.fillStyle = "#ff5320";
-  ctx.fillRect(18, 18, 56, 100);
+  ctx.fillRect(9, 9, 28, 46);
   ctx.fillStyle = "#fff8e7";
-  ctx.font = "bold 108px monospace";
-  ctx.fillText("SR·001", 96, 106);
+  ctx.font = "bold 50px monospace";
+  ctx.fillText("SR·001", 48, 50);
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(0.5, 0.133),
-    new THREE.MeshStandardMaterial({ map, roughness: 0.42, emissiveMap: map, emissive: 0x696969 }),
+    new THREE.MeshBasicMaterial({ map }),
   );
+  mesh.name = "number-plate";
   mesh.rotation.y = Math.PI;
-  return mesh;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  return (plate = mesh);
 }
 
 /** `body` is a fresh, unscaled clone of `source`, measured on the first call only. */
@@ -132,7 +238,12 @@ export function resolveVariant(id: string, variant?: Variant): Variant {
   return variant ?? CAR_VARIANTS[hashString(id) % CAR_VARIANTS.length];
 }
 
-export function createCarMesh(id: string, name?: string, variant?: Variant): THREE.Group {
+export function createCarMesh(
+  id: string,
+  name?: string,
+  variant?: Variant,
+  options?: CarMeshOptions,
+): THREE.Group {
   const car = new THREE.Group();
   const model = resolveVariant(id, variant);
   const source = getModel(`car:${model}`);
@@ -144,12 +255,15 @@ export function createCarMesh(id: string, name?: string, variant?: Variant): THR
     const wheels: THREE.Object3D[] = [];
     body.traverse((part) => {
       if (part instanceof THREE.Mesh) {
-        part.castShadow = true;
-        part.receiveShadow = true;
         const front = part.name.includes("Warm_headlights");
         part.material = Array.isArray(part.material)
           ? part.material.map((m) => carFinish(m, front))
           : carFinish(part.material, front);
+        const transparent = Array.isArray(part.material)
+          ? part.material.every((m) => m.transparent)
+          : part.material.transparent;
+        part.castShadow = !transparent;
+        part.receiveShadow = true;
       }
       if (part.name.startsWith("wheel_") && !(part instanceof THREE.Mesh)) {
         part.rotation.order = "YXZ";
@@ -161,12 +275,15 @@ export function createCarMesh(id: string, name?: string, variant?: Variant): THR
       fronts: wheels.filter((w) => w.name.includes("front")),
       radius: (Number(wheels[0]?.userData.tire_radius) || 0.43) * scale,
     } satisfies MovingParts;
-    car.add(body, shadow.clone());
+    car.add(body);
+    if (options?.contactShadow !== false) car.add(getContactShadow().clone());
     const mount = PLATE_MOUNTS[model];
-    if (mount && typeof document !== "undefined") {
-      const registration = (plate ??= numberPlate()).clone();
-      registration.position.set(0, mount[0], -mount[1]);
-      car.add(registration);
+    if (mount && options?.numberPlate !== false) {
+      const registration = getNumberPlate()?.clone();
+      if (registration) {
+        registration.position.set(0, mount[0], -mount[1]);
+        car.add(registration);
+      }
     }
   } else {
     const body = new THREE.Mesh(
