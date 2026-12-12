@@ -4,7 +4,7 @@ import { createRidges, createSky, reflectionMap, type SkyColors } from "./atmosp
 import { disposeMaterials } from "./car";
 import { getModel, instancedFromModel, setTextureAnisotropy } from "./models";
 import { clearance, treeline, valley } from "./valley";
-import { renderQuality, type RenderQuality } from "./quality";
+import { capPixelRatio, renderQuality, type RenderQuality } from "./quality";
 
 export interface SceneBundle {
   scene: THREE.Scene;
@@ -85,7 +85,14 @@ export function createScene(
     fog.far < 300 ? fog.far + 40 : 2200,
   );
   const renderer = raceRenderer(quality);
-  renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio));
+  renderer.setPixelRatio(
+    capPixelRatio(
+      devicePixelRatio,
+      quality,
+      container.clientWidth,
+      Math.max(1, container.clientHeight),
+    ),
+  );
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.info.reset();
   container.append(renderer.domElement);
@@ -243,6 +250,84 @@ export function followCar(
   camera.lookAt(look);
 }
 
+const scatterLambert = new Map<string, THREE.MeshLambertMaterial>();
+
+function sharedWhiteLambert(side: THREE.Side, flatShading: boolean): THREE.MeshLambertMaterial {
+  const key = `${side}|${flatShading}`;
+  const cached = scatterLambert.get(key);
+  if (cached) return cached;
+  const material = new THREE.MeshLambertMaterial({ color: 0xffffff, side, flatShading });
+  scatterLambert.set(key, material);
+  return material;
+}
+
+function isPlainLambert(material: THREE.Material): material is THREE.MeshLambertMaterial {
+  return (
+    material instanceof THREE.MeshLambertMaterial &&
+    !material.vertexColors &&
+    !material.transparent &&
+    material.opacity === 1 &&
+    material.alphaTest === 0 &&
+    material.emissive.getHex() === 0 &&
+    !material.map &&
+    !material.alphaMap &&
+    !material.aoMap &&
+    !material.bumpMap &&
+    !material.emissiveMap &&
+    !material.envMap &&
+    !material.lightMap &&
+    !material.normalMap &&
+    !material.specularMap
+  );
+}
+
+function batchGeometryKey(geometry: THREE.BufferGeometry): string {
+  const attrs = Object.entries(geometry.attributes)
+    .map(
+      ([name, attr]) =>
+        `${name}:${attr.itemSize}:${attr.normalized}:${attr.array.constructor.name}`,
+    )
+    .sort()
+    .join(";");
+  return `${Boolean(geometry.index)}|${attrs}`;
+}
+
+interface ScatterEntry {
+  geometry: THREE.BufferGeometry;
+  localMatrix: THREE.Matrix4;
+  transforms: THREE.Matrix4[];
+  color: THREE.Color;
+}
+
+interface ScatterBucket {
+  material: THREE.Material;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  entries: ScatterEntry[];
+}
+
+function addScatteredFallback(
+  scene: THREE.Scene,
+  model: THREE.Group,
+  name: string,
+  matrices: THREE.Matrix4[],
+  shadow: boolean,
+  receiveShadow: boolean,
+  tint: THREE.Color,
+  multiDraw: boolean,
+): void {
+  const group = instancedFromModel(model, matrices, shadow, multiDraw);
+  group.name = `nature:${name}`;
+  // Tint instances only. The Blender surfaces also appear under showroom lighting.
+  group.traverse((part) => {
+    if (!receiveShadow && part instanceof THREE.Mesh) part.receiveShadow = false;
+    if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) return;
+    const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
+    for (let i = 0; i < count; i++) part.setColorAt(i, tint);
+  });
+  scene.add(group);
+}
+
 function scatterEnvironment(
   scene: THREE.Scene,
   samples: TrackSample[],
@@ -295,6 +380,7 @@ function scatterEnvironment(
   const position = new THREE.Vector3(),
     rotation = new THREE.Quaternion(),
     scale = new THREE.Vector3();
+  const buckets = new Map<string, ScatterBucket>();
   for (const spec of categories) {
     const placements = new Map(spec.names.map((name) => [name, [] as THREE.Matrix4[]]));
     for (let placed = 0, attempt = 0; placed < spec.count && attempt < spec.count * 25; attempt++) {
@@ -311,17 +397,98 @@ function scatterEnvironment(
     }
     for (const [name, matrices] of placements) {
       const model = getModel(`nature:${name}`);
-      if (!model) continue;
-      const group = instancedFromModel(model, matrices, spec.shadow, multiDraw);
-      group.name = `nature:${name}`;
-      // Tint instances only. The Blender surfaces also appear under showroom lighting.
-      group.traverse((part) => {
-        if (!spec.receiveShadow && part instanceof THREE.Mesh) part.receiveShadow = false;
-        if (!(part instanceof THREE.BatchedMesh || part instanceof THREE.InstancedMesh)) return;
-        const count = part instanceof THREE.BatchedMesh ? part.instanceCount : part.count;
-        for (let i = 0; i < count; i++) part.setColorAt(i, spec.tint);
+      if (!model || matrices.length === 0) continue;
+      if (!multiDraw) {
+        addScatteredFallback(
+          scene,
+          model,
+          name,
+          matrices,
+          spec.shadow,
+          spec.receiveShadow,
+          spec.tint,
+          false,
+        );
+        continue;
+      }
+      model.updateMatrixWorld(true);
+      const parts: THREE.Mesh[] = [];
+      model.traverse((part) => {
+        if (part instanceof THREE.Mesh) parts.push(part);
       });
-      scene.add(group);
+      if (parts.length === 0) continue;
+      if (parts.some((part) => Array.isArray(part.material))) {
+        addScatteredFallback(
+          scene,
+          model,
+          name,
+          matrices,
+          spec.shadow,
+          spec.receiveShadow,
+          spec.tint,
+          true,
+        );
+        continue;
+      }
+      for (const part of parts) {
+        if (!part.geometry.getAttribute("position")) continue;
+        const source = part.material as THREE.Material;
+        const plain = isPlainLambert(source);
+        const material = plain ? sharedWhiteLambert(source.side, source.flatShading) : source;
+        const color = plain ? source.color.clone().multiply(spec.tint) : spec.tint;
+        const key = `${spec.shadow}|${spec.receiveShadow}|${material.uuid}|${batchGeometryKey(part.geometry)}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            material,
+            castShadow: spec.shadow,
+            receiveShadow: spec.receiveShadow,
+            entries: [],
+          };
+          buckets.set(key, bucket);
+        }
+        bucket.entries.push({
+          geometry: part.geometry,
+          localMatrix: part.matrixWorld.clone(),
+          transforms: matrices,
+          color,
+        });
+      }
     }
+  }
+  const worldMatrix = new THREE.Matrix4();
+  for (const bucket of buckets.values()) {
+    const uniqueGeometries = new Set<THREE.BufferGeometry>();
+    let maxInstances = 0;
+    for (const entry of bucket.entries) {
+      uniqueGeometries.add(entry.geometry);
+      maxInstances += entry.transforms.length;
+    }
+    let maxVertices = 0;
+    let maxIndices = 0;
+    for (const geometry of uniqueGeometries) {
+      maxVertices += geometry.getAttribute("position").count;
+      maxIndices += geometry.index?.count ?? 0;
+    }
+    const batch = new THREE.BatchedMesh(maxInstances, maxVertices, maxIndices, bucket.material);
+    if (!bucket.material.transparent) batch.sortObjects = false;
+    batch.castShadow = bucket.castShadow;
+    batch.receiveShadow = bucket.receiveShadow;
+    batch.name = bucket.castShadow ? "nature:shadow-batch" : "nature:batch";
+    const geometryIds = new Map<THREE.BufferGeometry, number>();
+    for (const entry of bucket.entries) {
+      let geometryId = geometryIds.get(entry.geometry);
+      if (geometryId === undefined) {
+        geometryId = batch.addGeometry(entry.geometry);
+        geometryIds.set(entry.geometry, geometryId);
+      }
+      for (const transform of entry.transforms) {
+        const instanceId = batch.addInstance(geometryId);
+        batch.setMatrixAt(instanceId, worldMatrix.multiplyMatrices(transform, entry.localMatrix));
+        batch.setColorAt(instanceId, entry.color);
+      }
+    }
+    batch.computeBoundingSphere();
+    scene.add(batch);
   }
 }
