@@ -132,14 +132,14 @@ being driven whenever it uses the same journey. A new spec is earned only by a n
 such as spectating or reconnecting after a disconnect—not by another feature within an
 existing Room or lap journey.
 
-The e2e CI wall-time budget is **15 minutes**, and the job currently finishes in about
-two. Every full lap costs about 40 seconds of real time and cannot be sped up: the
-server times laps off its own wall clock, so a faster-than-real-time replay is rejected
-as implausible. Only one spec drives a full lap, and every assertion that needs a
-server-accepted lap hangs off it; fold a new assertion into that lap before adding
-another. CI runs `E2E_WORKERS=3`: pinned to 4 CPUs like the `ubuntu-latest` runner,
-three workers finished about 10s sooner than two, and four software-WebGL Chromiums
-measured no faster than two. CI also skips the wrapper's
-throwaway container in favour of a Postgres 17 service container that starts before
+The e2e CI wall-time budget is **15 minutes**. Every full lap costs about 40 seconds
+of real time. The server times laps off its own wall clock and rejects a faster-than-real-time
+replay as implausible. Fold assertions that need a server-accepted lap into the existing
+full-lap spec before adding another.
+
+CI runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two multiplayer
+journeys overlap. Each driver gets a separate browser so one driver's race cannot block
+the other's WebGL startup in a shared GPU process. CI also skips the wrapper's throwaway
+container in favour of a Postgres 17 service container that starts before
 checkout (`E2E_DATABASE_URL`), and caches `node_modules` and the Playwright headless
 shell keyed on the lockfile.

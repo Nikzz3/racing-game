@@ -1,7 +1,7 @@
 import type { Page, WebSocket } from "@playwright/test";
 import type { ServerMessage } from "@racing/shared";
 import { CAR_HALF_WIDTH } from "../../client/src/game/car-collision";
-import { expect, test } from "../fixtures/players";
+import { expect, expectInitialStandings, test } from "../fixtures/players";
 import { openRaceSettings, selectCar } from "../fixtures/lobby";
 
 const PLAYER_A = "Player Alpha";
@@ -76,9 +76,7 @@ test("two players create and join a Room, see each other, and collide", async ({
   await playerB.getByRole("button", { name: "Join & Race" }).click();
 
   for (const player of [playerA, playerB]) {
-    const standings = player.locator(".hud-standings tbody");
-    await expect(standings).toContainText(PLAYER_A);
-    await expect(standings).toContainText(PLAYER_B);
+    await expectInitialStandings(player, PLAYER_A, PLAYER_B);
   }
 
   await expect.poll(() => remotePlayerIds(playerA)).toEqual([playerBId]);

@@ -1,5 +1,5 @@
 import type { WebSocketRoute } from "@playwright/test";
-import { expect, test } from "../fixtures/players";
+import { expect, expectInitialStandings, test } from "../fixtures/players";
 import { openRaceSettings } from "../fixtures/lobby";
 import { serverPort } from "../workers";
 
@@ -31,5 +31,5 @@ test("automatically reconnects after a dropped connection and another failed att
   await playerA.getByLabel("Driver").fill("Retry Driver");
   await playerA.getByPlaceholder("New room name").fill("Reconnected Room");
   await playerA.getByRole("button", { name: "Create & Race" }).click();
-  await expect(playerA.locator(".hud-standings tbody")).toContainText("Retry Driver");
+  await expectInitialStandings(playerA, "Retry Driver");
 });

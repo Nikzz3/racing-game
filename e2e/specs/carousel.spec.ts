@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { CAR_VARIANTS } from "@racing/shared";
 import { expect, test } from "../fixtures/db";
 import { openRaceSettings, selectCar } from "../fixtures/lobby";
+import { expectInitialStandings } from "../fixtures/players";
 
 test("selects a car through the carousel before configuring a race", async ({ page }) => {
   await page.goto("/");
@@ -81,7 +82,8 @@ test.describe("touch controls", () => {
     const selectTrack = page.getByRole("button", { name: "Select track", exact: true });
     await expect(selectTrack).toBeInViewport();
     await selectTrack.click();
-    await page.getByLabel("Driver", { exact: true }).fill("Phone Driver");
+    const driver = "Phone Driver";
+    await page.getByLabel("Driver", { exact: true }).fill(driver);
     await page.getByPlaceholder("New room name").fill("Phone Session");
     const createAndRace = page.getByRole("button", { name: "Create & Race" });
     await expect(createAndRace).toBeEnabled();
@@ -90,6 +92,7 @@ test.describe("touch controls", () => {
     await select.click();
     await selectTrack.click();
     await createAndRace.click();
+    await expectInitialStandings(page, driver);
     await fillStandings(page, 8);
     // Pin both warnings on so the screenshots show their slot; opacity doesn't move any box.
     await page
@@ -109,10 +112,13 @@ test.describe("touch controls", () => {
     }
     // The narrowest portrait phone, where the three race actions only just clear the pedals.
     await page.setViewportSize({ width: 320, height: 568 });
-    const actions = await boxOf(page.locator(".hud-actions"));
-    const pedals = await boxOf(page.locator(".touch-pedals"));
+    const [actions, pedals, steer] = await Promise.all([
+      boxOf(page.locator(".hud-actions")),
+      boxOf(page.locator(".touch-pedals")),
+      boxOf(page.locator(".touch-steer")),
+    ]);
     expectApart(actions, pedals, "race actions and pedals", 20);
-    expectApart(actions, await boxOf(page.locator(".touch-steer")), "race actions and slider", 20);
+    expectApart(actions, steer, "race actions and slider", 20);
     await page.screenshot({ path: testInfo.outputPath("race-hud-portrait-320x568.png") });
   });
 });
@@ -120,7 +126,6 @@ test.describe("touch controls", () => {
 /** Pad BEST LAPS out to a busy room's worth of rows by cloning the driver's own row. */
 async function fillStandings(page: Page, rows: number): Promise<void> {
   const tbody = page.locator(".hud-standings tbody");
-  await expect(tbody.locator("tr")).toHaveCount(1);
   await tbody.evaluate((element, count) => {
     const row = element.querySelector("tr")!;
     for (let index = 1; index < count; index++) {
@@ -158,11 +163,26 @@ function expectApart(a: Box, b: Box, what: string, gap = 0): void {
  */
 async function expectTouchHudFits(page: Page): Promise<void> {
   const { width } = page.viewportSize()!;
-  const gas = await boxOf(page.getByRole("button", { name: "Accelerate", exact: true }));
-  const brake = await boxOf(page.getByRole("button", { name: "Brake", exact: true }));
-  const pedals = await boxOf(page.locator(".touch-pedals"));
-  const steer = await boxOf(page.locator(".touch-steer"));
-  const actions = await boxOf(page.locator(".hud-actions"));
+  const panel = async (name: string, selector: string): Promise<[string, Box]> => [
+    name,
+    await boxOf(page.locator(selector)),
+  ];
+  // Share frames across the viewport checks. Waiting for each panel in turn
+  // can exhaust the test timeout under software WebGL.
+  const [gas, brake, pedals, steer, actions, ...panels] = await Promise.all([
+    boxOf(page.getByRole("button", { name: "Accelerate", exact: true })),
+    boxOf(page.getByRole("button", { name: "Brake", exact: true })),
+    boxOf(page.locator(".touch-pedals")),
+    boxOf(page.locator(".touch-steer")),
+    boxOf(page.locator(".hud-actions")),
+    panel("minimap", ".hud-map"),
+    panel("speed dial", ".hud-speed"),
+    panel("standings", ".hud-standings"),
+    panel("off-track warning", ".offtrack-warn"),
+    panel("checkpoint warning", ".cp-miss-warn"),
+    panel("lap progress", ".hud-top-left"),
+    panel("lap timer", ".hud-timer"),
+  ]);
   expect(gas.y + gas.height).toBeLessThanOrEqual(brake.y);
   expect(steer.x + steer.width).toBeLessThanOrEqual(width / 2);
   expect(pedals.x).toBeGreaterThanOrEqual(width / 2);
@@ -174,13 +194,7 @@ async function expectTouchHudFits(page: Page): Promise<void> {
     ["pedals", pedals],
     ["steering slider", steer],
     ["race actions", actions],
-    ["minimap", await boxOf(page.locator(".hud-map"))],
-    ["speed dial", await boxOf(page.locator(".hud-speed"))],
-    ["standings", await boxOf(page.locator(".hud-standings"))],
-    ["off-track warning", await boxOf(page.locator(".offtrack-warn"))],
-    ["checkpoint warning", await boxOf(page.locator(".cp-miss-warn"))],
-    ["lap progress", await boxOf(page.locator(".hud-top-left"))],
-    ["lap timer", await boxOf(page.locator(".hud-timer"))],
+    ...panels,
   ];
   for (const [index, [name, box]] of boxes.entries()) {
     for (const [otherName, other] of boxes.slice(index + 1)) {
