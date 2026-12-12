@@ -363,8 +363,8 @@ export class AdaptiveResolution {
     const median = sorted[Math.floor(len / 2)];
     const p90 = sorted[Math.ceil(len * 0.9) - 1];
     this.intervals.length = 0;
-    const fiftyHz = p10 >= 19.5 && p10 <= 20.8;
-    const slow = fiftyHz ? p10 * SLOW_MARGIN : SLOW_MS;
+    const fiftyHz = median >= 19.5 && median <= 20.8 && p10 >= 18;
+    const slow = fiftyHz ? median * SLOW_MARGIN : SLOW_MS;
     const highRefreshJudder =
       this.canPace &&
       !this.paced &&

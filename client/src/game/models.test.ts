@@ -239,3 +239,24 @@ it("batches untextured static prop surfaces across roughness differences into on
   expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
   expect(mat.vertexColors).toBe(true);
 });
+
+it("keeps batched nature and prop Lambert materials distinct so BatchedMesh color programs do not collide", () => {
+  const root = new THREE.Group();
+  const tree = new THREE.Group();
+  tree.name = "nature:tree-scope-fixture";
+  tree.add(
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0x336622 })),
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0x553311 })),
+  );
+  const prop = new THREE.Group();
+  prop.name = "prop:barrier-scope-fixture";
+  prop.add(
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0xe8e0c2 })),
+    new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 0xd91f0e })),
+  );
+  root.add(tree, prop);
+  registerLibrary(root);
+  const treeMat = meshesOf(getModel("nature:tree-scope-fixture")!)[0].material;
+  const propMat = meshesOf(getModel("prop:barrier-scope-fixture")!)[0].material;
+  expect(treeMat).not.toBe(propMat);
+});

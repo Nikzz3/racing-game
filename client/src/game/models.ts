@@ -130,10 +130,16 @@ function sharedNatureMaterial(
   source: THREE.MeshStandardMaterial,
   vertexColors: boolean,
   preserveTint = false,
+  scope: "nature" | "prop" = "nature",
 ): THREE.Material {
+  // Keep nature (tinted via BatchedMesh.setColorAt -> USE_BATCHING_COLOR) and
+  // untinted track props (BatchedMesh with _colorsTexture === null) on distinct
+  // material instances: Three.js r181's WebGLRenderer checks `object.colorTexture`
+  // instead of `object._colorsTexture` when switching programs on a shared material.
   if (isUntextured(source)) {
     const colorHex = vertexColors && !preserveTint ? 0xffffff : source.color.getHex();
     const key = [
+      scope,
       "lambert",
       colorHex,
       source.emissive.getHex(),
@@ -159,7 +165,7 @@ function sharedNatureMaterial(
     natureMaterials.set(key, material);
     return material;
   }
-  const key = `standard|${materialBatchKey(source)}|${vertexColors}`;
+  const key = `${scope}|standard|${materialBatchKey(source)}|${vertexColors}`;
   const cached = natureMaterials.get(key);
   if (cached) return cached;
   const material = source.clone();
@@ -188,6 +194,7 @@ function lambertBatchKey(material: THREE.MeshStandardMaterial): string {
  * Untextured static surfaces switch to shared MeshLambertMaterial, skipping PBR IBL on
  * hundreds of scattered trees, rocks, grass clumps, barriers, and grandstands. */
 function batchStaticSurfaces(model: THREE.Group): void {
+  const scope = model.name.startsWith("nature:") ? "nature" : "prop";
   const batches = new Map<string, BatchableMesh[]>();
   model.traverseVisible((part) => {
     if (!isBatchable(part)) return;
@@ -207,6 +214,7 @@ function batchStaticSurfaces(model: THREE.Group): void {
           parts[0].material,
           parts[0].material.vertexColors,
           true,
+          scope,
         );
       }
       continue;
@@ -219,7 +227,7 @@ function batchStaticSurfaces(model: THREE.Group): void {
     const geometry = mergeGeometries(geometries);
     for (const source of geometries) source.dispose();
     if (!geometry) continue;
-    const material = sharedNatureMaterial(parts[0].material, true);
+    const material = sharedNatureMaterial(parts[0].material, true, false, scope);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = `${model.name}:batched`;
     mesh.castShadow = true;

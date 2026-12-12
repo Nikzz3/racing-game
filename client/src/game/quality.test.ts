@@ -202,6 +202,11 @@ describe("AdaptiveResolution", () => {
     expect(run(new AdaptiveResolution(1.5, 0.85, true), [20], 60)).toEqual([]);
   });
 
+  it("leaves a slightly jittery 50 Hz display alone without downgrading", () => {
+    const jittery50 = [20, 19.2, 20.8, 20, 21.5, 18.6, 20, 22.4, 19, 20];
+    expect(run(new AdaptiveResolution(1.5, 0.85, true), jittery50, 60)).toEqual([]);
+  });
+
   it("keeps adaptive steps below a tighter pixel-ratio cap after viewport resize", () => {
     const monitor = new AdaptiveResolution(1.5, 0.75, true);
     monitor.clampPixelRatio(0.9);
