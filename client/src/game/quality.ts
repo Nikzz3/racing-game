@@ -173,8 +173,14 @@ const WINDOW_MS = 1200;
 const COOLDOWN_MS = 600;
 /** Longer gaps are a hidden tab or a one-off stall, not a frame rate. */
 const PAUSE_MS = 250;
-/** Below ~55.5 fps for most of a window (catches 51–55 fps on VRR/high-Hz displays). */
+/** Below ~55.5 fps for most of a window... */
 const SLOW_MS = 18;
+/**
+ * ...or, on a slower display (50 Hz), a frame this much longer than its refresh. The
+ * refresh is read off the window's fastest frames, and taken to be at most 50 Hz,
+ * so a GPU that never once keeps up cannot pass its own pace off as the display's.
+ */
+const SLOW_MARGIN = 1.15;
 /** Under a 30 fps cap (Chrome's Energy Saver) the typical frame takes two refreshes... */
 const CAPPED_MEDIAN_MS = 36;
 /** ...and hardly any frame is faster, however much the timing jitters. */
@@ -205,6 +211,11 @@ export class AdaptiveResolution {
     private readonly canDisableShadows = false,
   ) {}
 
+  /** Synchronize the monitor when a viewport resize lowers the active pixel-ratio cap. */
+  clampPixelRatio(cap: number): void {
+    if (cap < this.pixelRatio) this.pixelRatio = cap;
+  }
+
   frame(now: number): AdaptiveDecision | null {
     const previous = this.previous;
     this.previous = now;
@@ -228,7 +239,9 @@ export class AdaptiveResolution {
     const median = sorted[Math.floor(len / 2)];
     const p90 = sorted[Math.ceil(len * 0.9) - 1];
     this.intervals.length = 0;
-    if (p90 <= SLOW_MS) {
+    const fiftyHz = p10 >= 19.5 && p10 <= 20.8;
+    const slow = fiftyHz ? p10 * SLOW_MARGIN : SLOW_MS;
+    if (p90 <= slow) {
       this.slowAtFloor = 0;
       return null;
     }

@@ -136,9 +136,8 @@ test("plays the race at the Lobby's volume and mutes from the HUD or the M key",
   await page.waitForFunction(() => window.__game !== undefined);
   const sound = async () => (await game.state()).sound;
 
-  // The lobby clicks were the user gesture autoplay needs, so the engine runs from the
-  // start; muted in the Lobby, it is silent.
-  await expect.poll(sound).toMatchObject({ context: "running", engines: 1, gain: 0 });
+  // Muted in the Lobby, the AudioContext stays suspended to avoid idle WebAudio DSP work.
+  await expect.poll(sound).toMatchObject({ context: "suspended", engines: 1, gain: 0 });
   // The master gain glides to each new level, so polls wait for it to settle there.
   const gain = async () => (await sound())?.gain ?? Number.NaN;
   const hudMute = page.getByRole("button", { name: "Mute", exact: true });
@@ -146,12 +145,14 @@ test("plays the race at the Lobby's volume and mutes from the HUD or the M key",
 
   await page.keyboard.press("m");
   await expect(hudMute).toHaveAttribute("aria-pressed", "false");
-  // 40% on the slider plays at 0.16, the square of the volume.
+  // Unmuting resumes the AudioContext and glides to 40%^2 = 0.16.
+  await expect.poll(() => sound().then((s) => s?.context)).toBe("running");
   await expect.poll(gain).toBeCloseTo(0.16, 3);
 
   await hudMute.click();
   await expect(hudMute).toHaveAttribute("aria-pressed", "true");
   await expect.poll(gain).toBeLessThan(0.001);
+  await expect.poll(() => sound().then((s) => s?.context)).toBe("suspended");
 
   // Both choices persist like the other Lobby choices.
   await page.reload();

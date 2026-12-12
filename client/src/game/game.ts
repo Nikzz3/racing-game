@@ -357,7 +357,9 @@ export class Game {
     this.bundle.camera.updateProjectionMatrix();
     if (!CHEAP_RENDER) {
       const capped = capPixelRatio(devicePixelRatio, renderQuality(), width, height);
-      this.bundle.renderer.setPixelRatio(Math.min(capped, this.adaptiveRatio));
+      this.adaptiveRatio = Math.min(this.adaptiveRatio, capped);
+      this.resolution?.clampPixelRatio(capped);
+      this.bundle.renderer.setPixelRatio(this.adaptiveRatio);
     }
     this.bundle.renderer.setSize(width, height);
   }
@@ -750,8 +752,15 @@ export class Game {
       this.disableShadowsLive();
       downgradeQuality();
     } else {
-      this.adaptiveRatio = step;
-      this.bundle.renderer.setPixelRatio(step);
+      const capped = capPixelRatio(
+        devicePixelRatio,
+        renderQuality(),
+        this.container.clientWidth,
+        Math.max(1, this.container.clientHeight),
+      );
+      this.adaptiveRatio = Math.min(step, capped);
+      this.resolution?.clampPixelRatio(this.adaptiveRatio);
+      this.bundle.renderer.setPixelRatio(this.adaptiveRatio);
     }
   }
   /** Turn off shadows mid-race without toggling shadowMap.enabled (zero shader recompile stall). */

@@ -186,6 +186,17 @@ describe("AdaptiveResolution", () => {
     expect(run(new AdaptiveResolution(1.5, 0.85), [16.7], 60)).toEqual([]);
   });
 
+  it("leaves a smooth 50 Hz display alone without downgrading", () => {
+    expect(run(new AdaptiveResolution(1.5, 0.85, true), [20], 60)).toEqual([]);
+  });
+
+  it("keeps adaptive steps below a tighter pixel-ratio cap after viewport resize", () => {
+    const monitor = new AdaptiveResolution(1.5, 0.75, true);
+    monitor.clampPixelRatio(0.9);
+    const decisions = run(monitor, [16.7, 33.3, 33.3], 10);
+    expect(decisions[0]).toBe(0.77);
+  });
+
   it("catches 51-55 fps on VRR / high-Hz displays and steps down", () => {
     const decisions = run(new AdaptiveResolution(1.5, 0.85), [18.8], 20);
     expect(decisions[0]).toBe(1.27);
