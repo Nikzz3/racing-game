@@ -1,4 +1,4 @@
-import type { Browser, BrowserContextOptions, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { expect, test as base } from "./db";
 
 interface PlayerFixtures {
@@ -6,28 +6,26 @@ interface PlayerFixtures {
   playerB: Page;
 }
 
-async function usePlayer(
-  browser: Browser,
-  options: BrowserContextOptions,
-  use: (page: Page) => Promise<void>,
-): Promise<void> {
-  const context = await browser.newContext(options);
-  try {
-    await use(await context.newPage());
-  } finally {
-    await context.close();
-  }
-}
-
 export const test = base.extend<PlayerFixtures>({
-  // Playwright's `contextOptions` fixture is only the raw `use.contextOptions`
-  // value (reduced motion here), so this worker's baseURL and the project
-  // viewport are added explicitly. Two Rooms render under software WebGL at
-  // once, and a slow main thread stalls every locator action and assertion.
-  playerA: async ({ browser, baseURL, contextOptions, viewport }, use) =>
-    usePlayer(browser, { ...contextOptions, baseURL, viewport }, use),
-  playerB: async ({ browser, baseURL, contextOptions, viewport }, use) =>
-    usePlayer(browser, { ...contextOptions, baseURL, viewport }, use),
+  playerA: async ({ page }, use) => use(page),
+  // Contexts in the same browser share a GPU process. Under SwiftShader the
+  // first race can stall the second driver's shader compilation long enough
+  // to miss the server heartbeat and drop the driver back in the Lobby.
+  playerB: async ({ browser, launchOptions, baseURL, contextOptions, viewport }, use) => {
+    const second = await browser.browserType().launch(launchOptions);
+    try {
+      await use(await second.newPage({ ...contextOptions, baseURL, viewport }));
+    } finally {
+      await second.close();
+    }
+  },
 });
+
+// The first standings update can wait on software shader compilation.
+// Drivers without laps are listed alphabetically.
+export async function expectInitialStandings(page: Page, ...drivers: string[]): Promise<void> {
+  const names = page.locator(".hud-standings tbody tr td:nth-child(2)");
+  await expect(names).toHaveText(drivers.sort(), { timeout: 60_000 });
+}
 
 export { expect };

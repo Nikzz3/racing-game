@@ -1,3 +1,8 @@
+/** Gauge calibration shared by Race Setup and the speedometer. */
+export function displayKmh(speed: number): number {
+  return Math.round(Math.abs(speed) * 3.6 * 0.5);
+}
+
 export function formatMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "--:--.---";
   const m = Math.floor(ms / 60000);
