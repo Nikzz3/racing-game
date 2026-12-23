@@ -3,8 +3,14 @@ import { ROAD_HALF_WIDTH, type ScenePreset, type TrackSample } from "@racing/sha
 import { createRidges, createSky, reflectionMap, type SkyColors } from "./atmosphere";
 import { disposeMaterials } from "./car";
 import { getModel, instancedFromModel, setTextureAnisotropy } from "./models";
-import { clearance, treeline, valley } from "./valley";
+import { orderPacers } from "./pacer";
+import { treeline } from "./forest";
+import { verge } from "./grass";
+import { finishSurfaces } from "./surfaces";
+import { clearance, valley } from "./valley";
+import { LABEL_LAYER, Pipeline, type Air } from "./pipeline";
 import { capPixelRatio, renderQuality, type RenderQuality } from "./quality";
+import { circuitSun, installLight, NEAR_SHADOW_DEPTH, NEAR_SHADOW_EXTENT } from "./sunlight";
 
 export interface SceneBundle {
   scene: THREE.Scene;
@@ -15,6 +21,22 @@ export interface SceneBundle {
   sunOffset: THREE.Vector3;
   /** Whether the context draws many placements in one call (WEBGL_multi_draw). */
   multiDraw: boolean;
+  /** Everything after the scene's own draw; null on the low tier, which draws to the canvas. */
+  pipeline: Pipeline | null;
+  /** The baked light of a world: its probe, and the sun's shadows of all that stands still. */
+  baked: BakedLight | null;
+}
+
+interface BakedLight {
+  /** What stands still and casts a shadow. On medium only the circuit's map ever draws it. */
+  casters: THREE.Object3D[];
+  probe: THREE.WebGLRenderTarget;
+  circuit: THREE.DirectionalLight;
+  /** The start line, where the probe stands. */
+  start: TrackSample;
+  done: boolean;
+  /** Bakes again after the GPU lost it all: nothing on the CPU remembers a drawn texture. */
+  handleEvent(): void;
 }
 
 /** How a Scene Preset colours and lights the world. */
@@ -25,6 +47,8 @@ interface SceneLook {
   sky: SkyColors;
   fog: { near: number; far: number };
   hemisphere: { sky: number; ground: number; intensity: number };
+  /** Strength of the light the pipeline takes from the sky itself, in place of `hemisphere`. */
+  skylight: number;
 }
 
 const LOOKS: Record<ScenePreset, SceneLook> = {
@@ -34,12 +58,14 @@ const LOOKS: Record<ScenePreset, SceneLook> = {
     sky: { zenith: 0x355784, horizon: 0xe4ad80, glow: 0xff9445, disk: [5, 1.9, 0.35] },
     fog: { near: 190, far: 820 },
     hemisphere: { sky: 0xc1ccea, ground: 0x94828b, intensity: 1.25 },
+    skylight: 1.25,
   },
   "golden-hour": {
     sun: { offset: new THREE.Vector3(150, 70, -65), color: 0xffc35c, intensity: 4.8 },
     sky: { zenith: 0x7aa6dc, horizon: 0xf6cf8e, glow: 0xffc65a, disk: [4.5, 3.2, 1.4] },
     fog: { near: 230, far: 960 },
     hemisphere: { sky: 0xa9bde0, ground: 0x7a5a3a, intensity: 1.1 },
+    skylight: 0.9,
   },
   dusk: {
     // Half set: the light only grazes the ground, so the sky lights the road.
@@ -47,6 +73,7 @@ const LOOKS: Record<ScenePreset, SceneLook> = {
     sky: { zenith: 0x283463, horizon: 0x8c6b91, glow: 0xff6a3a, disk: [2, 0.32, 0.08] },
     fog: { near: 150, far: 640 },
     hemisphere: { sky: 0x9aa0d8, ground: 0x5a4050, intensity: 2 },
+    skylight: 1.15,
   },
   "foggy-morning": {
     // Corners loom out of the fog late; the low eastern sun only whitens it.
@@ -54,8 +81,10 @@ const LOOKS: Record<ScenePreset, SceneLook> = {
     sky: { zenith: 0xb9c3cc, horizon: 0xd3d8dc, glow: 0xfff6e0, disk: [1.8, 1.75, 1.6] },
     fog: { near: 40, far: 240 },
     hemisphere: { sky: 0xe0e6ee, ground: 0x8c8a7c, intensity: 2 },
+    skylight: 1,
   },
 };
+const EXPOSURE = 1.55;
 const FOLLOW_DISTANCE = 10;
 const EYE_HEIGHT = 4.6;
 const look = new THREE.Vector3();
@@ -70,12 +99,13 @@ export function createScene(
   samples: TrackSample[],
   preset: ScenePreset = "sunset",
 ): SceneBundle {
-  const { sun: light, sky, fog, hemisphere } = LOOKS[preset];
+  const { sun: light, sky, fog, hemisphere, skylight } = LOOKS[preset];
   const quality = renderQuality();
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(sky.horizon);
   scene.fog = new THREE.Fog(sky.horizon, fog.near, fog.far);
-  scene.add(createSky(sky, light.offset, quality.tier));
+  const heavens = createSky(sky, light.offset, quality.tier);
+  scene.add(heavens);
   scene.environment = reflectionMap(sky, light.offset);
   scene.environmentIntensity = 0.62;
   const camera = new THREE.PerspectiveCamera(
@@ -84,7 +114,7 @@ export function createScene(
     0.5,
     fog.far < 300 ? fog.far + 40 : 2200,
   );
-  const renderer = raceRenderer(quality);
+  const { renderer, pipeline } = raceRenderer(quality);
   renderer.setPixelRatio(
     capPixelRatio(
       devicePixelRatio,
@@ -97,23 +127,23 @@ export function createScene(
   renderer.info.reset();
   container.append(renderer.domElement);
   const multiDraw = renderer.extensions.has("WEBGL_multi_draw");
-  scene.add(new THREE.HemisphereLight(hemisphere.sky, hemisphere.ground, hemisphere.intensity));
+  if (!pipeline)
+    scene.add(new THREE.HemisphereLight(hemisphere.sky, hemisphere.ground, hemisphere.intensity));
   const sun = new THREE.DirectionalLight(light.color, light.intensity);
   sun.position.copy(light.offset);
   sun.castShadow = quality.shadows;
-  const shadowSize = quality.tier === "high" ? 1024 : 512;
-  const shadowExtent = quality.tier === "high" ? 48 : 42;
+  const shadowSize = quality.tier === "high" ? 2048 : 1024;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
   Object.assign(sun.shadow.camera, {
-    left: -shadowExtent,
-    right: shadowExtent,
-    top: shadowExtent,
-    bottom: -shadowExtent,
+    left: -NEAR_SHADOW_EXTENT,
+    right: NEAR_SHADOW_EXTENT,
+    top: NEAR_SHADOW_EXTENT,
+    bottom: -NEAR_SHADOW_EXTENT,
     near: 1,
-    far: 400,
+    far: NEAR_SHADOW_DEPTH,
   });
-  sun.shadow.bias = -0.0007;
-  sun.shadow.normalBias = 0.16;
+  sun.shadow.bias = -0.0003;
+  sun.shadow.normalBias = 0.08;
   scene.add(sun, sun.target);
   // Textures upload per context, so a new race picks up a lowered tier's filtering.
   setTextureAnisotropy(quality.anisotropy);
@@ -126,13 +156,182 @@ export function createScene(
   scenery.add(terrain.ground, treeline(terrain, sun, quality.tier));
   if (ridges) scenery.add(ridges);
   scene.add(scenery);
-  scatterEnvironment(scene, samples, multiDraw, terrain.heightAt);
+  if (pipeline && quality.tier === "high") scenery.add(verge(samples, terrain));
+  scatterEnvironment(scene, samples, multiDraw, terrain.heightAt, pipeline !== null);
+  let baked: BakedLight | null = null;
+  if (pipeline) {
+    // The pipeline fogs the finished picture by depth, so no surface has to do it.
+    scene.fog = null;
+    const circuit = circuitSun(
+      light.offset,
+      circuitBounds(samples),
+      4096,
+      quality.tier === "medium",
+    );
+    scene.add(circuit, circuit.target);
+    pipeline.enter(air(sky, light, fog), circuit);
+    const horizon = new THREE.Scene();
+    horizon.add(heavens.clone());
+    if (ridges) horizon.add(ridges.clone());
+    baked = {
+      probe: captureSky(renderer, horizon, heavens),
+      circuit,
+      start: samples[0],
+      casters: [],
+      done: false,
+      handleEvent() {
+        this.done = false;
+        circuit.shadow.needsUpdate = true;
+      },
+    };
+    renderer.domElement.addEventListener("webglcontextrestored", baked);
+    scene.environment = baked.probe.texture;
+    scene.environmentIntensity = skylight;
+  }
   // Everything added so far stays put; only the sun and its target follow the car.
   // The root never moves either, so it stops re-forcing every descendant's update.
   for (const child of scene.children)
     if (child !== sun && child !== sun.target) freezeStatic(child);
   scene.matrixAutoUpdate = false;
-  return { scene, camera, renderer, sun, sunOffset: light.offset, multiDraw };
+  // The pipeline draws name tags itself, over the finished picture.
+  if (!pipeline) camera.layers.enable(LABEL_LAYER);
+  return {
+    scene,
+    camera,
+    renderer,
+    sun,
+    sunOffset: light.offset,
+    multiDraw,
+    pipeline,
+    baked,
+  };
+}
+
+/** Everything whose shadow can reach the road. */
+function circuitBounds(samples: TrackSample[]): THREE.Box3 {
+  const bounds = new THREE.Box3();
+  for (const { x, z } of samples) bounds.expandByPoint(sunTarget.set(x, 0, z));
+  bounds.expandByVector(sunTarget.set(110, 0, 110));
+  bounds.max.y = 40;
+  return bounds;
+}
+
+function air(sky: SkyColors, sun: SceneLook["sun"], fog: SceneLook["fog"]): Air {
+  const horizon = new THREE.Color(sky.horizon);
+  return {
+    sun: sun.offset.clone().normalize(),
+    haze: horizon.clone().multiplyScalar(0.55).lerp(new THREE.Color(sky.zenith), 0.4),
+    glow: new THREE.Color(sky.glow).multiplyScalar(0.9),
+    distance: fog.far * (fog.far < 300 ? 0.42 : 0.72),
+    height: fog.far < 300 ? 60 : 30,
+  };
+}
+
+/**
+ * Photograph a scene into a prefiltered HDR light probe. The sun's disk stays out: the
+ * directional light already is the sun, and would otherwise shine twice.
+ */
+function captureSky(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  sky: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>,
+  position = new THREE.Vector3(0, 6, 0),
+): THREE.WebGLRenderTarget {
+  const disk = sky.material.uniforms.disk.value as THREE.Color;
+  const { r, g, b } = disk;
+  disk.copy(sky.material.uniforms.glow.value as THREE.Color).multiplyScalar(0.2);
+  const generator = new THREE.PMREMGenerator(renderer);
+  const probe = generator.fromScene(scene, 0, 0.5, 2200, { size: 256, position });
+  generator.dispose();
+  disk.setRGB(r, g, b);
+  return probe;
+}
+
+const APRON = new THREE.Color(0.24, 0.22, 0.21);
+/** Roughly the light the whole sky sheds on level ground. */
+function skyColor({ material }: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>) {
+  const { zenith, horizon, glow } = material.uniforms as Record<string, { value: THREE.Color }>;
+  return zenith.value.clone().add(horizon.value).lerp(glow.value, 0.35);
+}
+
+function staticCasters(scene: THREE.Scene): THREE.Object3D[] {
+  const casters: THREE.Object3D[] = [];
+  for (const child of scene.children)
+    if (!child.userData.actor)
+      child.traverse((part) => {
+        if (part instanceof THREE.Mesh && part.castShadow) casters.push(part);
+      });
+  return casters;
+}
+
+/**
+ * Bake what never changes: the circuit's shadows, then a probe of the finished valley, whose
+ * hills, firs and sunlit grass light the cars and the undersides of everything.
+ */
+function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
+  if (!pipeline || !baked || baked.done) return;
+  baked.done = true;
+  for (const caster of baked.casters) caster.castShadow = true;
+  const sky = scene.getObjectByName("sky") as THREE.Mesh<
+    THREE.BufferGeometry,
+    THREE.ShaderMaterial
+  >;
+  const hide = (kept: (child: THREE.Object3D) => boolean) => {
+    const hidden = scene.children.filter((child) => child.visible && !kept(child));
+    for (const child of hidden) child.visible = false;
+    return () => {
+      for (const child of hidden) child.visible = true;
+    };
+  };
+  const showCars = hide((child) => !child.userData.actor);
+  pipeline.render(scene, camera);
+  showCars();
+  if (renderQuality().tier === "medium") {
+    baked.casters = staticCasters(scene);
+    for (const caster of baked.casters) caster.castShadow = false;
+  }
+  // Only the land: from its fixed spot the road would throw the sun's glare into every car.
+  const showAll = hide(
+    (child) => child === sky || child.name === "scenery" || child instanceof THREE.Light,
+  );
+  // In its place, the asphalt and gravel every car stands on, at their average brightness.
+  const { x, z } = baked.start;
+  const apron = new THREE.Mesh(
+    new THREE.CircleGeometry(60, 48).rotateX(-Math.PI / 2).translate(x, 0.5, z),
+    new THREE.MeshBasicMaterial({ color: APRON.clone().multiply(skyColor(sky)) }),
+  );
+  scene.add(apron);
+  const probe = captureSky(renderer, scene, sky, new THREE.Vector3(x, 5, z));
+  apron.removeFromParent();
+  apron.geometry.dispose();
+  apron.material.dispose();
+  showAll();
+  scene.environment = probe.texture;
+  baked.probe.dispose();
+  baked.probe = probe;
+}
+
+/** Draw a world. Its cars are the scene's own children marked as actors by createCarMesh. */
+export function renderWorld(bundle: SceneBundle): void {
+  const { scene, camera, renderer, pipeline, sun } = bundle;
+  orderPacers(scene, camera.position);
+  if (!pipeline) {
+    renderer.render(scene, camera);
+    return;
+  }
+  bake(bundle);
+  const actors = scene.children.filter((child) => child.userData.actor);
+  // The shadow filter's noise turns with this every frame (sunlight.ts).
+  sun.shadow.radius = (sun.shadow.radius + 0.61803399) % 1;
+  pipeline.render(scene, camera, actors);
+}
+
+/** Link the shaders of `object`, or of the whole world, as renderWorld will use them. */
+export function compileWorld(bundle: SceneBundle, object: THREE.Object3D = bundle.scene): void {
+  const { scene, camera, renderer, pipeline } = bundle;
+  const parent = object === scene ? undefined : scene;
+  if (pipeline) pipeline.compile(object, camera, parent);
+  else renderer.compile(object, camera, parent);
 }
 
 /**
@@ -147,7 +346,13 @@ export function freezeStatic(root: THREE.Object3D): void {
   });
 }
 
-let kept: { renderer: THREE.WebGLRenderer; quality: RenderQuality; lost: boolean } | null = null;
+interface RaceRenderer {
+  renderer: THREE.WebGLRenderer;
+  pipeline: Pipeline | null;
+  quality: RenderQuality;
+  lost: boolean;
+}
+let kept: RaceRenderer | null = null;
 
 /**
  * Every race and replay draws with the same renderer, so the asset library's textures
@@ -155,26 +360,29 @@ let kept: { renderer: THREE.WebGLRenderer; quality: RenderQuality; lost: boolean
  * fixed when it is created (a new quality tier: MSAA, shadows, texture filtering) or
  * once its context was lost. Only one race view exists at a time.
  */
-function raceRenderer(quality: RenderQuality): THREE.WebGLRenderer {
+function raceRenderer(quality: RenderQuality): RaceRenderer {
   if (kept && (kept.lost || kept.quality !== quality)) {
+    kept.pipeline?.dispose();
     disposeRenderer(kept.renderer);
     kept = null;
   }
-  if (kept) return kept.renderer;
+  if (kept) return kept;
+  installLight();
   const renderer = new THREE.WebGLRenderer({
     antialias: quality.antialias,
     powerPreference: "high-performance",
   });
   renderer.shadowMap.enabled = quality.shadows;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.2;
-  const created = { renderer, quality, lost: false };
+  renderer.toneMapping = THREE.CustomToneMapping;
+  renderer.toneMappingExposure = EXPOSURE;
+  const pipeline = quality.tier === "low" ? null : Pipeline.create(renderer, quality.tier);
+  const created = { renderer, pipeline, quality, lost: false };
   renderer.domElement.addEventListener("webglcontextlost", () => {
     created.lost = true;
   });
   kept = created;
-  return renderer;
+  return created;
 }
 
 export function disposeRenderer(renderer: THREE.WebGLRenderer): void {
@@ -182,7 +390,7 @@ export function disposeRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.dispose();
 }
 /** Releases what the world built for itself; the race renderer, cached env maps and asset library stay. */
-export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
+export function disposeWorld({ scene, renderer, sun, pipeline, baked }: SceneBundle): void {
   scene.traverse((part) => {
     if (part instanceof THREE.InstancedMesh || part instanceof THREE.BatchedMesh) part.dispose();
     if (part instanceof THREE.Mesh && part.userData.owned) {
@@ -192,6 +400,12 @@ export function disposeWorld({ scene, renderer, sun }: SceneBundle): void {
   });
   scene.environment = null;
   sun.shadow.dispose();
+  if (baked) {
+    renderer.domElement.removeEventListener("webglcontextrestored", baked);
+    baked.circuit.shadow.dispose();
+    baked.probe.dispose();
+  }
+  pipeline?.release();
   renderer.renderLists.dispose();
   // Free the full-screen drawing buffer until the next race sizes it again.
   renderer.setSize(1, 1, false);
@@ -315,9 +529,11 @@ function addScatteredFallback(
   receiveShadow: boolean,
   tint: THREE.Color,
   multiDraw: boolean,
+  physical: boolean,
 ): void {
   const group = instancedFromModel(model, matrices, shadow, multiDraw);
   group.name = `nature:${name}`;
+  if (physical) finishSurfaces(group, name.startsWith("rock") ? "rock" : "leaves");
   // Tint instances only. The Blender surfaces also appear under showroom lighting.
   group.traverse((part) => {
     if (!receiveShadow && part instanceof THREE.Mesh) part.receiveShadow = false;
@@ -333,6 +549,7 @@ function scatterEnvironment(
   samples: TrackSample[],
   multiDraw: boolean,
   heightAt: (x: number, z: number) => number,
+  physical: boolean,
 ): void {
   let seed = 7193;
   const random = () => {
@@ -408,6 +625,7 @@ function scatterEnvironment(
           spec.receiveShadow,
           spec.tint,
           false,
+          physical,
         );
         continue;
       }
@@ -427,6 +645,7 @@ function scatterEnvironment(
           spec.receiveShadow,
           spec.tint,
           true,
+          physical,
         );
         continue;
       }
@@ -489,6 +708,11 @@ function scatterEnvironment(
       }
     }
     batch.computeBoundingSphere();
+    // Rocks share the one opaque batch that casts no shadow; everything else there grows.
+    if (physical) {
+      const rocks = !bucket.castShadow && bucket.material.side === THREE.FrontSide;
+      finishSurfaces(batch, rocks ? "rock" : "leaves");
+    }
     scene.add(batch);
   }
 }

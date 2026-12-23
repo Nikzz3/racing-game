@@ -3,8 +3,10 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RectAreaLightUniformsLib } from "three/addons/lights/RectAreaLightUniformsLib.js";
 import { CAR_VARIANTS, type Variant } from "@racing/shared";
 import { createCarMesh, disposeCarMesh } from "../game/car";
-import { getModel } from "../game/models";
+import { getModel, workshopLight } from "../game/models";
+import { ALPHA_REFLECTIVE, Pipeline } from "../game/pipeline";
 import { renderQuality } from "../game/quality";
+import { installLight } from "../game/sunlight";
 import { GarageCamera, garageBayX } from "./garage-camera";
 
 /** Persistent Blender workshop behind the lobby's car and circuit controls. */
@@ -21,6 +23,9 @@ export class GarageStage {
   );
   private readonly observer: ResizeObserver;
   private readonly reflection: THREE.WebGLRenderTarget;
+  private readonly pipeline: Pipeline | null;
+  /** Frames drawn since something last moved, while the picture still sharpens. */
+  private still = 0;
   private readonly rig = new GarageCamera();
   private readonly cars = new THREE.Group();
   private screen: "garage" | "track" | "settings" = "garage";
@@ -40,20 +45,27 @@ export class GarageStage {
     private readonly host: HTMLElement,
     private readonly interactionHost: HTMLElement,
   ) {
-    // The lobby only redraws while something moves, so it keeps MSAA on medium,
-    // where the race turns it off; software rendering still skips it and shadows.
+    // The lobby only redraws while something moves, so it can afford the race's whole pipeline
+    // on medium too; software rendering draws straight to the canvas, without shadows.
+    installLight();
     const quality = renderQuality();
     const garage = getModel("environment:garage");
     const hasEnv = garage !== null;
     this.renderer = new THREE.WebGLRenderer({
       alpha: !hasEnv,
-      antialias: quality.tier !== "low",
+      antialias: false,
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, quality.maxPixelRatio, 1.5));
     if (hasEnv) this.renderer.setClearColor(0x0a1019, 1);
     else this.renderer.setClearColor(0, 0);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.CustomToneMapping;
+    this.renderer.toneMappingExposure = 1.5;
+    // The canvas shows the page behind it where there is no workshop to draw.
+    this.pipeline =
+      quality.tier === "low" || !hasEnv
+        ? null
+        : Pipeline.create(this.renderer, quality.tier, false);
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
@@ -64,28 +76,14 @@ export class GarageStage {
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;";
     this.camera.position.set(5, 2.8, 7.6);
     this.camera.lookAt(0, 1, 0);
-    const environment = new RoomEnvironment();
-    // Bake strip lights into the studio reflection once for the glass and clearcoat.
-    const strip = new THREE.Mesh(
-      new THREE.BoxGeometry(16, 0.14, 0.34),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 17, 20) }),
-    );
-    for (const z of [-6, -3, 0, 3, 6]) {
-      const lamp = strip.clone();
-      lamp.position.set(0, 6, z);
-      environment.add(lamp);
-    }
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.reflection = pmrem.fromScene(environment, 0.012);
+    this.reflection = this.captureStudio();
     this.scene.environment = this.reflection.texture;
-    this.scene.environmentIntensity = 0.18;
-    environment.dispose();
-    pmrem.dispose();
+    this.scene.environmentIntensity = 0.27;
     // The active bay has a pool of warm key light and a cool fill and an amber rim.
     // Moving the whole rig with the dolly keeps adjacent cars in the shade.
     this.key.position.set(-1.6, 5.6, 2.8);
     this.key.castShadow = quality.shadows;
-    this.key.shadow.mapSize.set(1024, 1024);
+    this.key.shadow.mapSize.set(2048, 2048);
     this.key.shadow.normalBias = 0.015;
     this.key.shadow.bias = -0.0003;
     RectAreaLightUniformsLib.init();
@@ -111,14 +109,22 @@ export class GarageStage {
         mesh.material = material;
         if (material.name === "concrete_floor_worn_001") {
           material.color.set(0x8997ab);
-          material.roughness = 0.46;
+          material.roughness = 0.42;
+          // Sealed concrete mirrors the car standing on it (pipeline.ts).
+          material.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              "#include <opaque_fragment>",
+              `#include <opaque_fragment>
+              gl_FragColor.a = ${ALPHA_REFLECTIVE.toFixed(1)};`,
+            );
+          };
         } else if (material.name === "painted_metal_shutter") {
           material.color.set(0x5d6c80);
         } else if (material.name === "painted_plaster_wall") {
           material.color.set(0x46576e);
         } else if (material.name === "Warm headlights") {
           material.emissive.set(0xffdea3);
-          material.emissiveIntensity = 2;
+          material.emissiveIntensity = 5;
         } else if (material.name === "taxi enamel") {
           material.color.set(0xd6cabc);
         }
@@ -156,9 +162,25 @@ export class GarageStage {
     this.resize();
   }
 
+  /** The light the paint and glass mirror: the photographed workshop, or a synthetic studio. */
+  private captureStudio(): THREE.WebGLRenderTarget {
+    const generator = new THREE.PMREMGenerator(this.renderer);
+    const photo = workshopLight();
+    let studio: THREE.WebGLRenderTarget;
+    if (photo) studio = generator.fromEquirectangular(photo);
+    else {
+      const room = new RoomEnvironment();
+      studio = generator.fromScene(room, 0.012);
+      room.dispose();
+    }
+    generator.dispose();
+    return studio;
+  }
+
   setVariant(variant: Variant): void {
     if (this.disposed || this.variant === variant || !getModel(`car:${variant}`)) return;
     this.variant = variant;
+    this.still = 0;
     this.endDrag();
     const now = performance.now();
     this.rig.focus(variant, now, this.motion.matches);
@@ -178,7 +200,9 @@ export class GarageStage {
       this.endDrag();
       // The lobby is hidden behind a race or replay. Free the full-screen
       // multisampled drawing buffer until resize() restores it on return.
-      if (!this.disposed) this.renderer.setSize(1, 1, false);
+      if (this.disposed) return;
+      this.pipeline?.release();
+      this.renderer.setSize(1, 1, false);
     }
   }
 
@@ -252,7 +276,9 @@ export class GarageStage {
       width,
       height,
     );
+    this.still = 0;
     this.draw(performance.now());
+    this.schedule();
   };
 
   private draw(now: number): void {
@@ -271,26 +297,34 @@ export class GarageStage {
       if (this.cars.visible) this.lastShadowX = lightX;
       if (this.renderer.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.pipeline) {
+      if (this.travelling || this.orbitDirty) this.still = 0;
+      this.pipeline.render(this.scene, this.camera);
+      this.still++;
+    } else this.renderer.render(this.scene, this.camera);
     this.lastDraw = now;
   }
 
   private frame = (now: number): void => {
     this.animation = 0;
     if (!this.active || this.disposed || document.hidden) return;
-    if (this.orbitDirty || now - this.lastDraw >= 1000 / 30) {
-      this.orbitDirty = false;
+    if (this.orbitDirty || this.settling || now - this.lastDraw >= 1000 / 30) {
       this.draw(now);
+      this.orbitDirty = false;
     }
     this.schedule();
   };
+  /** The pipeline averages frames, so a picture that came to rest needs a few more. */
+  private get settling(): boolean {
+    return this.pipeline !== null && this.still < Pipeline.SETTLED;
+  }
   private schedule(): void {
     if (
       !this.animation &&
       this.active &&
       !this.disposed &&
       !document.hidden &&
-      (this.orbitDirty || (this.travelling && !this.motion.matches))
+      (this.orbitDirty || this.settling || (this.travelling && !this.motion.matches))
     )
       this.animation = requestAnimationFrame(this.frame);
   }
@@ -328,6 +362,7 @@ export class GarageStage {
     this.floor.material.dispose();
     for (const finish of this.finishes) finish.dispose();
     this.reflection.dispose();
+    this.pipeline?.dispose();
     this.key.shadow.dispose();
     this.renderer.forceContextLoss();
     this.renderer.dispose();

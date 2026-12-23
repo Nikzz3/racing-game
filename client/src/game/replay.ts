@@ -12,7 +12,14 @@ import { JevPanel } from "../ui/jev-panel";
 import { formatMs } from "../util";
 import { animateCar, createCarMesh, disposeCarMesh } from "./car";
 import { decisionAt, type JevRecording } from "./jev-recording";
-import { createScene, disposeWorld, updateSun, snapBehindCar, type SceneBundle } from "./scene";
+import {
+  createScene,
+  disposeWorld,
+  renderWorld,
+  updateSun,
+  snapBehindCar,
+  type SceneBundle,
+} from "./scene";
 import { DrivingCamera } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
 import { interpolatePose, type Pose } from "./pose-interpolation";
@@ -213,7 +220,7 @@ export class ReplayViewer {
     }
     const { x, z } = this.carMesh.position;
     updateSun(this.bundle, x, z);
-    this.bundle.renderer.render(this.bundle.scene, this.bundle.camera);
+    renderWorld(this.bundle);
     this.animationFrame = requestAnimationFrame(this.frame);
   };
 

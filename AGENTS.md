@@ -34,6 +34,11 @@ Prove a client, server or shared change in the running game before calling it do
 `verify-racing-game` skill. Which journeys to run per change and the report format:
 `docs/agents/verifying.md`.
 
+### Rendering
+
+How a frame is made, what each quality tier draws, and how to film the same race on two builds:
+`docs/rendering.md`. Read it before changing materials, lights, shadows or post-processing.
+
 ### Worktrees
 
 T3 Code threads run in git worktrees; the setup action declared in `t3.json` (imported once

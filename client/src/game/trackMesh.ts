@@ -8,9 +8,11 @@ import {
   type TrackSample,
 } from "@racing/shared";
 import { getMaterial, getModel, instancedFromModel } from "./models";
+import { ALPHA_REFLECTIVE } from "./pipeline";
 import { renderQuality, type QualityTier } from "./quality";
 import { freezeStatic } from "./scene";
 import { dressStart } from "./starting-grid";
+import { finishSurfaces } from "./surfaces";
 
 const BARRIER_DIST = ROAD_HALF_WIDTH + BARRIER_OFFSET;
 const FLAT_ROAD_NAMES = /Fine_asphalt|Gravel|Signal_vermilion|Warm_ivory/;
@@ -62,6 +64,7 @@ export function buildTrack(
   tier: QualityTier = renderQuality().tier,
 ): void {
   const { samples } = track;
+  const physical = tier !== "low";
   const group = new THREE.Group();
   const road = getModel(`track:${track.id}`);
   if (road) {
@@ -84,6 +87,11 @@ export function buildTrack(
     gate.position.set(start.x, 0, start.z);
     gate.rotation.y = heading;
     dressStart(gate, track);
+    if (physical) {
+      const flags = gate.getObjectByName("start-flags");
+      if (flags) finishSurfaces(flags, "cloth");
+      finishSurfaces(gate, "painted");
+    }
     group.add(gate);
   }
   const stand = getModel("prop:grandstand");
@@ -106,10 +114,15 @@ export function buildTrack(
     );
     const stands = instancedFromModel(stand, matrices, true, multiDraw);
     stands.name = "grandstands";
+    if (physical) finishSurfaces(stands, "concrete");
     group.add(stands);
   }
   const barrier = getModel("prop:barrier");
-  if (barrier) group.add(instancedFromModel(barrier, barrierMatrices(samples), true, multiDraw));
+  if (barrier) {
+    const barriers = instancedFromModel(barrier, barrierMatrices(samples), true, multiDraw);
+    if (physical) finishSurfaces(barriers, "concrete");
+    group.add(barriers);
+  }
   scene.add(group);
   freezeStatic(group);
 }
@@ -120,7 +133,7 @@ function textureRoad(part: THREE.Mesh, track: Track, tier: QualityTier): void {
   if (!(part.material instanceof THREE.MeshStandardMaterial)) return;
   const asphalt = part.material.name === "Fine asphalt";
   const painted = ["Signal vermilion", "Warm ivory"].includes(part.material.name);
-  const simplify = tier === "low" || (tier === "medium" && !asphalt);
+  const simplify = tier === "low";
   if (!asphalt && !painted) {
     if (simplify) part.material = lambertFromStandard(part.material);
     return;
@@ -135,7 +148,9 @@ function textureRoad(part: THREE.Mesh, track: Track, tier: QualityTier): void {
   part.userData.owned = true;
   part.geometry = geometry;
   // Neutralise the ochre of the gravel beneath the binder and road paint.
-  const tinted = part.material.color.clone().multiply(new THREE.Color(3.15, 3.8, 5.15));
+  // The sky's own blue lights it above the low tier, so there the paint needs less of it.
+  const neutral = simplify ? new THREE.Color(3.15, 3.8, 5.15) : new THREE.Color(3.1, 3.5, 4.05);
+  const tinted = part.material.color.clone().multiply(neutral);
 
   if (simplify) {
     part.material = new THREE.MeshLambertMaterial({
@@ -192,9 +207,10 @@ function textureRoad(part: THREE.Mesh, track: Track, tier: QualityTier): void {
     `,
       )}`;
     shader.fragmentShader = `varying float vTireOffset;
-      ${shader.fragmentShader.replace(
-        "#include <map_fragment>",
-        `
+      ${shader.fragmentShader
+        .replace(
+          "#include <map_fragment>",
+          `
       #include <map_fragment>
       float lane = abs(vTireOffset);
       float streaks = texture2D(map, vec2(0.2 * vTireOffset, dot(vMapUv, vec2(0.03, 0.07)))).r;
@@ -202,7 +218,12 @@ function textureRoad(part: THREE.Mesh, track: Track, tier: QualityTier): void {
       float rubber = (1.0 - smoothstep(0.6, 3.0, lane)) * 0.16 + tires * 0.28;
       diffuseColor.rgb *= 1.0 - rubber * (0.5 + 1.8 * streaks);
     `,
-      )}`;
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `#include <opaque_fragment>
+      gl_FragColor.a = ${ALPHA_REFLECTIVE.toFixed(1)};`,
+        )}`;
   };
 }
 

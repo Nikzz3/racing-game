@@ -89,7 +89,8 @@ export class PacerOverlay {
     let opacity = 0;
     this.mesh.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
-      for (const m of [obj.material].flat()) opacity = Math.max(opacity, m.opacity);
+      for (const m of [obj.material].flat())
+        if (m.colorWrite) opacity = Math.max(opacity, m.opacity);
     });
     return {
       frameCount: this.frames.length,
@@ -152,12 +153,17 @@ function ghosted(m: THREE.Material, shared: boolean): THREE.Material {
   return cloned;
 }
 
+/** Drawn first, invisibly: only the outside of the ghost then shows, never the parts inside it.
+ * It also gives the ghost depth, so its motion is its own and not that of the road behind. */
+const shell = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
+
 /** A Pacer's translucent car with `badge` floating above it; release it with disposePacerMesh. */
 export function createPacerMesh(driverName: string, variant: Variant, badge: string): THREE.Group {
   const group = createCarMesh(driverName, undefined, variant, {
     contactShadow: false,
     numberPlate: false,
   });
+  const shells: [THREE.Mesh, THREE.Mesh][] = [];
   group.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
     // Blocks the view through a solid car's shell; in a ghost it would show as a dark box.
@@ -168,7 +174,18 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
       : ghosted(obj.material, shared);
     obj.castShadow = false;
     obj.receiveShadow = false;
+    if (!obj.visible) return;
+    const outer = new THREE.Mesh(obj.geometry, shell);
+    outer.renderOrder = 1;
+    obj.renderOrder = 2;
+    shells.push([obj, outer]);
   });
+  for (const [part, outer] of shells) part.add(outer);
+  const groups: THREE.Group[] = [];
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Group) groups.push(obj);
+  });
+  group.userData.ghost = groups;
   group.add(
     labelSprite(badge.slice(0, 14), {
       background: "rgba(20, 20, 30, 0.6)",
@@ -179,6 +196,20 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
     }),
   );
   return group;
+}
+
+/**
+ * Draw one Pacer after the other, the farthest first: a shell hides what is behind it, so
+ * drawing every shell first would make a Pacer vanish behind the next one. three sorts by the
+ * innermost Group before anything else, hence every Group of the car takes its place.
+ */
+export function orderPacers(scene: THREE.Scene, eye: THREE.Vector3): void {
+  const ghosts = scene.children.filter((child) => child.visible && child.userData.ghost);
+  const away = (ghost: THREE.Object3D) => ghost.position.distanceToSquared(eye);
+  ghosts.sort((a, b) => away(b) - away(a));
+  ghosts.forEach((ghost, index) => {
+    for (const group of ghost.userData.ghost as THREE.Group[]) group.renderOrder = index + 1;
+  });
 }
 
 // Library pacer materials are shared in `ghostMaterials` and never disposed per pacer.
