@@ -160,6 +160,8 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
   });
   group.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    // Blocks the view through a solid car's shell; in a ghost it would show as a dark box.
+    if (obj.userData.car_core) obj.visible = false;
     const shared = !obj.userData.owned;
     obj.material = Array.isArray(obj.material)
       ? obj.material.map((m) => ghosted(m, shared))

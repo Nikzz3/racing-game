@@ -419,6 +419,8 @@ function isBatchable(part: THREE.Object3D): part is BatchableMesh {
   if (!(part instanceof THREE.Mesh) || part instanceof THREE.SkinnedMesh) return false;
   if (!(part.material instanceof THREE.MeshStandardMaterial)) return false;
   if (part.material.transparent) return false;
+  // Pacers hide it (pacer.ts), so it stays a mesh of its own.
+  if (part.userData.car_core) return false;
   if (part.geometry.getAttribute("color")?.itemSize === 4) return false;
   if (part.geometry.morphAttributes.position) return false;
   return part.matrixWorld.determinant() > 0;
