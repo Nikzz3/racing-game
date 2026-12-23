@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   medalTimes,
+  ROAD_HALF_WIDTH,
   TRACKS,
   type PlayerSnapshot,
   type RaceEntrant,
@@ -16,7 +17,7 @@ function makeParent(): HTMLElement {
   return el;
 }
 
-/** A circuit-map marker's position, in the circuit units the HUD hands to CSS. */
+/** A circuit-map marker's position, in the metres the HUD hands to CSS. */
 function position(dot: HTMLElement): string[] {
   return [dot.style.getPropertyValue("--x"), dot.style.getPropertyValue("--z")];
 }
@@ -78,6 +79,24 @@ describe("Hud pacer chip", () => {
   });
 });
 
+describe.each(TRACKS)("Hud circuit map of $name", (track) => {
+  it("fits the whole line, and a marker anywhere on the road, in the map", () => {
+    const parent = makeParent();
+    new Hud(parent, "Test Room", vi.fn(), 3, undefined, track);
+    const svg = parent.querySelector(".hud-map svg")!;
+    const [left, top, width, height] = svg.getAttribute("viewBox")!.split(" ").map(Number);
+    parent.remove();
+    // The driver's marker is 36 of the panel's 500 units tall.
+    const reach = ROAD_HALF_WIDTH + (18 / 500) * height;
+    for (const { x, z } of track.samples) {
+      expect(x - reach).toBeGreaterThanOrEqual(left);
+      expect(x + reach).toBeLessThanOrEqual(left + width);
+      expect(z - reach).toBeGreaterThanOrEqual(top);
+      expect(z + reach).toBeLessThanOrEqual(top + height);
+    }
+  });
+});
+
 describe("Hud circuit map", () => {
   let parent: HTMLElement;
   let hud: Hud;
@@ -97,7 +116,7 @@ describe("Hud circuit map", () => {
     expect(position(driver())).toEqual([String(Math.round(start.x)), String(Math.round(start.z))]);
   });
 
-  it("moves the local driver in whole circuit units, writing only on change", () => {
+  it("moves the local driver in whole metres, writing only on change", () => {
     hud.setPosition(12.4, -7.6);
     expect(position(driver())).toEqual(["12", "-8"]);
     const writes = vi.spyOn(driver().style, "setProperty");
