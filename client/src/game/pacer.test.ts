@@ -10,7 +10,14 @@ vi.mock("./car", async (importOriginal) => {
 });
 
 import { createCarMesh, resolveVariant } from "./car";
-import { createPacerMesh, disposePacerMesh, pacerPoseAt, pacerDelta, PacerOverlay } from "./pacer";
+import {
+  createPacerMesh,
+  disposePacerMesh,
+  orderPacers,
+  pacerPoseAt,
+  pacerDelta,
+  PacerOverlay,
+} from "./pacer";
 
 const frames: ReplayFrame[] = [
   [0, 0, 0, 0, 0],
@@ -291,6 +298,27 @@ describe("PacerOverlay Variant", () => {
     overlay.setFrames(FRAMES, "taxi");
     overlay.setFrames(FRAMES, "taxi");
     expect(createCarMesh).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("orderPacers", () => {
+  beforeEach(mockCarMeshAndCanvas);
+
+  it("draws whole Pacers from far to near, so none vanishes behind another", () => {
+    // A real car nests its body in a Group, and three sorts by the innermost one.
+    vi.mocked(createCarMesh).mockImplementation(() => new THREE.Group().add(makeCarGroup()));
+    const scene = new THREE.Scene();
+    const near = createPacerMesh("Near", "taxi", "Near");
+    const far = createPacerMesh("Far", "van", "Far");
+    near.position.z = 5;
+    far.position.z = 20;
+    scene.add(near, far);
+    const eye = new THREE.Vector3();
+    orderPacers(scene, eye);
+    expect(far.renderOrder).toBeLessThan(near.renderOrder);
+    orderPacers(scene, eye.set(0, 0, 30));
+    expect(near.renderOrder).toBeLessThan(far.renderOrder);
+    for (const ghost of [near, far]) expect(ghost.children[0].renderOrder).toBe(ghost.renderOrder);
   });
 });
 

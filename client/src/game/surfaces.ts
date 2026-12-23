@@ -28,7 +28,8 @@ const FINISHES: Record<Finish, FinishLook> = {
   leaves: { roughness: 0.78 },
 };
 
-const finished = new Map<string, THREE.MeshStandardMaterial>();
+/** Weak, because each world brings surfaces of its own that must go when it closes. */
+const finished = new WeakMap<THREE.Material, Map<Finish, THREE.MeshStandardMaterial>>();
 
 type Shader = Parameters<THREE.Material["onBeforeCompile"]>[0];
 
@@ -99,8 +100,9 @@ function project(
  */
 export function physical(source: THREE.Material, finish: Finish): THREE.Material {
   if (!(source instanceof THREE.MeshLambertMaterial)) return source;
-  const key = `${source.uuid}|${finish}`;
-  const cached = finished.get(key);
+  const finishes = finished.get(source) ?? new Map<Finish, THREE.MeshStandardMaterial>();
+  finished.set(source, finishes);
+  const cached = finishes.get(finish);
   if (cached) return cached;
   const { roughness, metalness = 0, tone = 1, detail } = FINISHES[finish];
   const material = new THREE.MeshStandardMaterial({
@@ -124,7 +126,7 @@ export function physical(source: THREE.Material, finish: Finish): THREE.Material
   };
   material.customProgramCacheKey = () =>
     `${finish}|${Boolean(surface)}|${source.customProgramCacheKey()}`;
-  finished.set(key, material);
+  finishes.set(finish, material);
   return material;
 }
 

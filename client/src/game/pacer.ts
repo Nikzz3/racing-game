@@ -181,6 +181,11 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
     shells.push([obj, outer]);
   });
   for (const [part, outer] of shells) part.add(outer);
+  const groups: THREE.Group[] = [];
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Group) groups.push(obj);
+  });
+  group.userData.ghost = groups;
   group.add(
     labelSprite(badge.slice(0, 14), {
       background: "rgba(20, 20, 30, 0.6)",
@@ -191,6 +196,20 @@ export function createPacerMesh(driverName: string, variant: Variant, badge: str
     }),
   );
   return group;
+}
+
+/**
+ * Draw one Pacer after the other, the farthest first: a shell hides what is behind it, so
+ * drawing every shell first would make a Pacer vanish behind the next one. three sorts by the
+ * innermost Group before anything else, hence every Group of the car takes its place.
+ */
+export function orderPacers(scene: THREE.Scene, eye: THREE.Vector3): void {
+  const ghosts = scene.children.filter((child) => child.visible && child.userData.ghost);
+  const away = (ghost: THREE.Object3D) => ghost.position.distanceToSquared(eye);
+  ghosts.sort((a, b) => away(b) - away(a));
+  ghosts.forEach((ghost, index) => {
+    for (const group of ghost.userData.ghost as THREE.Group[]) group.renderOrder = index + 1;
+  });
 }
 
 // Library pacer materials are shared in `ghostMaterials` and never disposed per pacer.

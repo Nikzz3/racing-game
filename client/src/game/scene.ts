@@ -3,6 +3,7 @@ import { ROAD_HALF_WIDTH, type ScenePreset, type TrackSample } from "@racing/sha
 import { createRidges, createSky, reflectionMap, type SkyColors } from "./atmosphere";
 import { disposeMaterials } from "./car";
 import { getModel, instancedFromModel, setTextureAnisotropy } from "./models";
+import { orderPacers } from "./pacer";
 import { treeline } from "./forest";
 import { verge } from "./grass";
 import { finishSurfaces } from "./surfaces";
@@ -313,6 +314,7 @@ function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
 /** Draw a world. Its cars are the scene's own children marked as actors by createCarMesh. */
 export function renderWorld(bundle: SceneBundle): void {
   const { scene, camera, renderer, pipeline, sun } = bundle;
+  orderPacers(scene, camera.position);
   if (!pipeline) {
     renderer.render(scene, camera);
     return;
