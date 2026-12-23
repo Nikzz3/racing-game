@@ -35,7 +35,8 @@ const EFFECTS: Record<Exclude<QualityTier, "low">, Effects> = {
   medium: { occlusion: 5, shafts: 4, reflections: false, motionBlur: 0, lean: true },
 };
 const BLOOM_LEVELS = 6;
-const MAX_ACTORS = 8;
+/** Cars whose own motion is followed, nearest first; any further away is a few pixels. */
+export const MAX_ACTORS = 16;
 /** Share of a 60 fps frame the shutter stays open. */
 const SHUTTER = 0.22;
 /** A camera that jumps further than this between two frames cut to another shot. */
@@ -396,6 +397,17 @@ void main() {
 
 type Uniforms = Record<string, THREE.IUniform>;
 
+/** The visible actors nearest to the camera, as many as the shaders can follow. */
+export function followedActors(
+  actors: readonly THREE.Object3D[],
+  eye: THREE.Vector3,
+): THREE.Object3D[] {
+  const visible = actors.filter((actor) => actor.visible);
+  if (visible.length <= MAX_ACTORS) return visible;
+  const away = (actor: THREE.Object3D) => actor.position.distanceToSquared(eye);
+  return visible.sort((a, b) => away(a) - away(b)).slice(0, MAX_ACTORS);
+}
+
 /** Whether this context can draw into and average floating-point colour. */
 function canDrawHdr(renderer: THREE.WebGLRenderer): boolean {
   return renderer.extensions.has("EXT_color_buffer_float");
@@ -697,18 +709,20 @@ export class Pipeline {
   static readonly SETTLED = 24;
 
   private trackActors(actors: readonly THREE.Object3D[]): void {
-    let count = 0;
+    const followed = followedActors(actors, this.eye);
+    followed.forEach((actor, i) => {
+      this.actorInverse[i].copy(actor.matrixWorld).invert();
+      this.actorLast[i].multiplyMatrices(
+        this.lastView,
+        this.lastPose.get(actor) ?? actor.matrixWorld,
+      );
+    });
     for (const actor of actors) {
       const last = this.lastPose.get(actor);
-      if (actor.visible && count < MAX_ACTORS) {
-        this.actorInverse[count].copy(actor.matrixWorld).invert();
-        this.actorLast[count].multiplyMatrices(this.lastView, last ?? actor.matrixWorld);
-        count++;
-      }
       if (last) last.copy(actor.matrixWorld);
       else this.lastPose.set(actor, actor.matrixWorld.clone());
     }
-    this.motionSpace.actors.value = count;
+    this.motionSpace.actors.value = followed.length;
   }
 
   private bloom(picture: THREE.WebGLRenderTarget): void {
