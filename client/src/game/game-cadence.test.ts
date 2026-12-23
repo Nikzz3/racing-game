@@ -40,7 +40,8 @@ vi.mock("three", async (importOriginal) => {
         return this.pixelRatio;
       }
       setSize() {}
-      extensions = { has: () => true };
+      // No float render targets: races draw straight to the canvas, without the pipeline.
+      extensions = { has: (name: string) => name !== "EXT_color_buffer_float" };
       compile() {}
       info = {
         get programs() {

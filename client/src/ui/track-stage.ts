@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import { resolveTrack, type TrackSlug } from "@racing/shared";
 import { disposeMaterials } from "../game/car";
-import { treeline, valley } from "../game/valley";
-import { getModel } from "../game/models";
+import { treeline } from "../game/forest";
+import { valley } from "../game/valley";
+import { getModel, workshopLight } from "../game/models";
 import { renderQuality } from "../game/quality";
+import { installLight } from "../game/sunlight";
 
 /** Displays the miniature circuit authored in Blender. Cached geometry stays shared. */
 export class TrackStage {
@@ -28,10 +30,11 @@ export class TrackStage {
   private direction = 1;
 
   constructor(private readonly host: HTMLElement) {
+    installLight();
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.quality.maxPixelRatio, 1.5));
     this.renderer.setClearColor(0, 0);
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMapping = THREE.CustomToneMapping;
+    this.renderer.toneMappingExposure = 1.35;
     this.renderer.shadowMap.enabled = this.quality.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const canvas = this.renderer.domElement;
@@ -52,7 +55,12 @@ export class TrackStage {
       near: 0.1,
       far: 30,
     });
-    this.scene.add(this.light, new THREE.HemisphereLight(0xe5e7fa, 0x342319, 1.3));
+    // The circuit is a model on a table in the garage, so the garage's light falls on it.
+    this.scene.environment = workshopLight();
+    this.scene.environmentIntensity = 0.42;
+    this.scene.add(this.light);
+    if (this.quality.tier === "low" || !this.scene.environment)
+      this.scene.add(new THREE.HemisphereLight(0xe5e7fa, 0x342319, 1.3));
     this.observer = new ResizeObserver(this.resize);
     this.observer.observe(host);
     document.addEventListener("visibilitychange", this.visibility);
@@ -67,13 +75,16 @@ export class TrackStage {
     this.clearModel();
     const contents = source.clone(true);
     const bounds = new THREE.Box3().setFromObject(contents, true);
-    const terrain = valley(resolveTrack(slug).samples, bounds);
+    const terrain = valley(resolveTrack(slug).samples, bounds, this.quality.tier);
     // The road and plinth stay as authored. Replace the oversized placeholder
     // trees with the same hills and firs the driver sees on the circuit.
     for (const part of contents.children.slice()) {
       if (part.name.startsWith("nature_")) part.removeFromParent();
     }
-    contents.add(terrain.ground, treeline(terrain, this.light, true));
+    contents.add(
+      terrain.ground,
+      treeline(terrain, this.light, this.quality.tier === "low" ? "low" : "medium"),
+    );
     const center = bounds.getCenter(new THREE.Vector3());
     const size = bounds.getSize(new THREE.Vector3());
     contents.position.sub(center);

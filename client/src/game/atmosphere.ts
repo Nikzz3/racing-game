@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ALPHA_OWN_HAZE } from "./pipeline";
 import type { QualityTier } from "./quality";
 
 export interface SkyColors {
@@ -70,7 +71,7 @@ export function createSky(
   colors: SkyColors,
   sunOffset: THREE.Vector3,
   tier: QualityTier = "high",
-): THREE.Mesh {
+): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
   const vapourPass =
     tier === "low"
       ? ""
@@ -82,6 +83,7 @@ export function createSky(
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(1, 32, 16),
     new THREE.ShaderMaterial({
+      defines: { SUN_RADIANCE: tier === "low" ? "2." : "4." },
       uniforms: {
         sunDirection: { value: sunOffset.clone().normalize() },
         zenith: { value: new THREE.Color(colors.zenith) },
@@ -133,8 +135,9 @@ export function createSky(
             }
           }
           color += glow * (.64 * pow(facing, 85.) + 1.8 * pow(facing, 640.));
-          float sun = smoothstep(.99968, .99975, facing) * step(.0, d.y);
-          color = mix(color, disk * 2., sun);
+          float sun = smoothstep(.99972, .9998, facing) * step(.0, d.y);
+          // Far brighter than any screen: the film curve whitens it and the lens lets it glow.
+          color = mix(color, (disk + .3 * max(disk.r, disk.g)) * SUN_RADIANCE, sun);
           gl_FragColor = vec4(color, 1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -330,7 +333,8 @@ export function createRidges(
         color += glow * pow(towardSun, 90.) * .37;
         float floorMist = smoothstep(85., 510., length(ray)) * exp(-max(vPosition.y-20.,0.) * .021);
         color = mix(color,horizon*.61, floorMist * .87);
-        gl_FragColor = vec4(color,1.);
+        // Alpha marks haze of its own, which the pipeline's fog must not cover again.
+        gl_FragColor = vec4(color,${ALPHA_OWN_HAZE.toFixed(1)});
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

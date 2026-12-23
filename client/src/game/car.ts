@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { CAR_VARIANTS, type Variant } from "@racing/shared";
 import { hashString } from "../util";
 import { getModel } from "./models";
+import { LABEL_LAYER } from "./pipeline";
 import { renderQuality } from "./quality";
 
 const COLORS = [0xd65b34, 0x4b7e9d, 0x688b56, 0xd2ac4a, 0x987caa, 0xb77b42, 0x438d86, 0xcc8591];
@@ -278,6 +279,7 @@ export function createCarMesh(
   options?: CarMeshOptions,
 ): THREE.Group {
   const car = new THREE.Group();
+  car.userData.actor = true;
   const model = resolveVariant(id, variant);
   const source = getModel(`car:${model}`);
   if (source) {
@@ -416,8 +418,11 @@ export function labelSprite(
     new THREE.SpriteMaterial({
       map: new THREE.CanvasTexture(canvas),
       depthTest: false,
+      fog: false,
+      toneMapped: false,
     }),
   );
+  sprite.layers.set(LABEL_LAYER);
   sprite.position.y = style.y;
   sprite.scale.set(4.4, 1.1, 1);
   return sprite;

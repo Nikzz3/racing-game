@@ -227,7 +227,9 @@ describe("PacerOverlay Variant", () => {
     let castsShadows = false;
     mesh.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        material = obj.material as THREE.MeshLambertMaterial;
+        // The invisible shell that hides the ghost's far side shows no paint of its own.
+        if ((obj.material as THREE.Material).colorWrite)
+          material = obj.material as THREE.MeshLambertMaterial;
         castsShadows = castsShadows || obj.castShadow || obj.receiveShadow;
       } else if (obj instanceof THREE.Sprite) {
         hasBadge = true;

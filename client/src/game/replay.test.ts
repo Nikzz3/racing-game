@@ -21,6 +21,7 @@ vi.mock("./scene", () => ({
   })),
   disposeRenderer: vi.fn(),
   disposeWorld: vi.fn(),
+  renderWorld: vi.fn(),
   updateSun: vi.fn(),
   followCar: vi.fn(),
   snapBehindCar: vi.fn(),

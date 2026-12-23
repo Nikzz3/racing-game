@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { SUNSET_RIDGE, type Variant } from "@racing/shared";
 import { createCarMesh, disposeCarMesh } from "./car";
-import { createScene, disposeWorld, updateSun, type SceneBundle } from "./scene";
+import { createScene, disposeWorld, renderWorld, updateSun, type SceneBundle } from "./scene";
+import { Pipeline } from "./pipeline";
 import { buildTrack } from "./trackMesh";
 import { gridCamera, gridLens, START_SAMPLE } from "./driving-camera";
 
@@ -60,6 +61,8 @@ export class IntroFlight {
   private started: number | null = null;
   private hiddenAt: number | null = null;
   private progress = 0;
+  /** Frames drawn since the camera came to rest, while the picture still sharpens. */
+  private still = 0;
 
   constructor(
     private readonly host: HTMLElement,
@@ -92,7 +95,10 @@ export class IntroFlight {
         this.resizeFrame = 0;
         if (!this.resizePending) return;
         this.applyResize();
+        this.still = 1;
+        cancelAnimationFrame(this.animation);
         this.draw();
+        this.next();
       });
     }
   };
@@ -118,16 +124,16 @@ export class IntroFlight {
       this.hiddenAt = null;
       if (this.started !== null) this.started += away;
     }
-    if (this.progress < 1 && this.animation === 0) {
+    if (this.animation === 0 && this.still <= Pipeline.SETTLED) {
       this.animation = requestAnimationFrame(this.frame);
     }
   };
 
   private draw(): void {
-    const { camera, renderer, scene } = this.world;
+    const { camera } = this.world;
     flyoverCamera(camera, this.progress);
     updateSun(this.world, camera.position.x, camera.position.z);
-    renderer.render(scene, camera);
+    renderWorld(this.world);
   }
 
   private frame = (time: number): void => {
@@ -143,16 +149,25 @@ export class IntroFlight {
       this.onFailure();
       return;
     }
-    if (this.progress < 1) this.animation = requestAnimationFrame(this.frame);
-    else this.onLand();
+    this.next();
   };
+
+  /** Keep flying; once at rest, draw on until the averaged picture has settled. */
+  private next(): void {
+    if (this.progress >= 1) {
+      if (this.still++ === 0) this.onLand();
+      if (!this.world.pipeline || this.still > Pipeline.SETTLED) return;
+    }
+    this.animation = requestAnimationFrame(this.frame);
+  }
 
   skip(): void {
     cancelAnimationFrame(this.animation);
     if (this.resizePending) this.applyResize();
+    this.started = Number.NEGATIVE_INFINITY;
     this.progress = 1;
     this.draw();
-    this.onLand();
+    this.next();
   }
 
   takeWorld(): SceneBundle {

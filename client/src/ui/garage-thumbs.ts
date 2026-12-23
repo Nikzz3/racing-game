@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import type { Variant } from "@racing/shared";
-import { getModel } from "../game/models";
+import { getModel, workshopLight } from "../game/models";
 import { createCarMesh, disposeCarMesh } from "../game/car";
 import { disposeRenderer } from "../game/scene";
 import { renderQuality } from "../game/quality";
+import { installLight } from "../game/sunlight";
 
 /**
  * Render the same Blender cars used on the track, sharing a single temporary context.
@@ -33,6 +34,7 @@ export function renderVariantThumbnails(
   const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 100);
   const setup = (): void => {
     if (done) return;
+    installLight();
     try {
       // Eight still frames: MSAA is worth it on any GPU, just not in software.
       renderer = new THREE.WebGLRenderer({
@@ -47,9 +49,11 @@ export function renderVariantThumbnails(
     }
     renderer.setSize(width, height);
     renderer.setPixelRatio(1);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.25;
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x788472, 2.4));
+    renderer.toneMapping = THREE.CustomToneMapping;
+    renderer.toneMappingExposure = 1.5;
+    scene.environment = workshopLight();
+    scene.environmentIntensity = 0.5;
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x788472, scene.environment ? 0.35 : 2.4));
     const key = new THREE.DirectionalLight(0xfff1d5, 4);
     key.position.set(-4, 7, 5);
     scene.add(key);

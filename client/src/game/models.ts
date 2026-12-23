@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { TRACKS } from "@racing/shared";
@@ -15,6 +16,9 @@ let ready = false;
 let pending: Promise<void> | undefined;
 // Resolved against Vite's base so the packaged desktop build (base "./") can load it too.
 const ASSET_LIBRARY_URL = `${import.meta.env.BASE_URL}models/rework/sunset-ridge.glb`;
+/** A photographed car workshop (Poly Haven, CC0): the light of the garage and the track table. */
+const WORKSHOP_URL = `${import.meta.env.BASE_URL}lighting/workshop.hdr`;
+let workshop: THREE.Texture | null = null;
 /** Tracks bundled inside the main library GLB; newer tracks ship as their own file. */
 const LIBRARY_TRACKS = new Set(["sunset-ridge", "stormhaven"]);
 
@@ -479,6 +483,14 @@ export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void
   );
   // Start downloading standalone track files in parallel with the main asset library;
   // they are registered only after registerLibrary(scene) so material sharing stays intact.
+  // The Lobby falls back to a synthetic studio without it, so it may fail quietly.
+  const lighting = new HDRLoader().loadAsync(WORKSHOP_URL).then(
+    (texture) => {
+      texture.mapping = THREE.EquirectangularReflectionMapping;
+      workshop = texture;
+    },
+    (error: unknown) => console.warn("Workshop lighting could not load", error),
+  );
   const trackLoader = createAssetLoader();
   const prefetchedTracks = new Map(
     TRACKS.filter((track) => !LIBRARY_TRACKS.has(track.id)).map((track) => {
@@ -494,6 +506,7 @@ export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void
       reportLoad({ ...loadProgress, phase: "preparing" });
       registerLibrary(scene);
       await loadTrackFiles(prefetchedTracks);
+      await lighting;
       reportLoad({ ...loadProgress, phase: "ready" });
     })
     .catch((error: unknown) => {
@@ -520,6 +533,10 @@ async function loadTrackFiles(
       registerLibrary(scene);
     }),
   );
+}
+
+export function workshopLight(): THREE.Texture | null {
+  return workshop;
 }
 
 export function getModel(key: string): THREE.Group | null {

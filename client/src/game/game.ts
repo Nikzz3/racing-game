@@ -44,7 +44,15 @@ import {
   spectatorTarget,
   type DriveMode,
 } from "./race";
-import { createScene, disposeWorld, snapBehindCar, updateSun, type SceneBundle } from "./scene";
+import {
+  compileWorld,
+  createScene,
+  disposeWorld,
+  renderWorld,
+  snapBehindCar,
+  updateSun,
+  type SceneBundle,
+} from "./scene";
 import { DrivingCamera, START_SAMPLE } from "./driving-camera";
 import { buildTrack } from "./trackMesh";
 import {
@@ -261,7 +269,6 @@ export class Game {
       window.__autopilot = (enabled) => {
         this.autopilot = enabled;
       };
-      this.bundle.renderer.shadowMap.autoUpdate = true;
       const quality = renderQuality();
       if (!CHEAP_RENDER) {
         const capped = capPixelRatio(
@@ -297,17 +304,17 @@ export class Game {
    * renderer keeps its programs, so later races find most of them already linked.
    */
   private async start(): Promise<void> {
-    const { renderer, scene, camera } = this.bundle;
+    const { renderer, scene } = this.bundle;
     const needsTemplate = !precompiledRenderers.has(renderer);
     const template = needsTemplate ? compileTemplate() : null;
     if (template) scene.add(template);
     try {
-      renderer.compile(scene, camera);
+      compileWorld(this.bundle);
       // Without parallel compilation the draw below links them just as synchronously.
       if (renderer.extensions.has("KHR_parallel_shader_compile")) await this.shadersLinked();
       if (!this.disposed) {
         updateSun(this.bundle, this.car.x, this.car.z);
-        renderer.render(scene, camera);
+        renderWorld(this.bundle);
         if (template) precompiledRenderers.add(renderer);
       }
     } catch (error) {
@@ -439,8 +446,7 @@ export class Game {
     // Like a rebuilt armed Pacer, they wait for the precompile; the race has not started yet.
     void this.started.then(() => {
       if (this.disposed) return;
-      for (const model of this.gridPacers.set(pacers))
-        this.bundle.renderer.compile(model, this.bundle.camera, this.bundle.scene);
+      for (const model of this.gridPacers.set(pacers)) compileWorld(this.bundle, model);
     });
   }
   private setRace(race: RaceState | null): void {
@@ -537,7 +543,7 @@ export class Game {
       this.pacer.setFrames(frames, variant);
       this.pacerTimes = pacerCheckpointTimes(frames, this.track.checkpoints);
       // Link a rebuilt Pacer now, not when it first appears mid-lap.
-      this.bundle.renderer.compile(this.pacer.model, this.bundle.camera, this.bundle.scene);
+      compileWorld(this.bundle, this.pacer.model);
     });
   }
   onMessage(message: ServerMessage): void {
@@ -701,7 +707,7 @@ export class Game {
     // sends from bursting past the server's speed window) would turn that into a
     // lap several times slower than real time. Nothing asserts on pixels while
     // inputs are injected; rendering resumes once the recording is spent.
-    if (!injecting) this.bundle.renderer.render(this.bundle.scene, this.bundle.camera);
+    if (!injecting) renderWorld(this.bundle);
     this.animation = requestAnimationFrame(this.frame);
   };
   /**
@@ -793,12 +799,14 @@ export class Game {
       this.bundle.renderer.setPixelRatio(this.adaptiveRatio);
     }
   }
-  /** Turn off shadows mid-race without toggling shadowMap.enabled (zero shader recompile stall). */
+  /**
+   * Stop redrawing shadows mid-race. The sun keeps its shadow slot, so no shader relinks:
+   * the pipeline falls back to the circuit's baked shadows and the cars' contact shade.
+   */
   private disableShadowsLive(): void {
-    if (!this.bundle.sun.castShadow) return;
-    this.bundle.sun.castShadow = false;
-    this.bundle.renderer.shadowMap.autoUpdate = false;
-    this.bundle.renderer.shadowMap.needsUpdate = true;
+    const { shadow } = this.bundle.sun;
+    shadow.intensity = 0;
+    shadow.autoUpdate = false;
   }
   private installSeam(): void {
     if (!import.meta.env.VITE_E2E) return;
@@ -853,10 +861,7 @@ export class Game {
     this.seam?.dispose();
     this.hud?.dispose();
     if (this.carMesh) disposeCarMesh(this.carMesh);
-    if (this.bundle) {
-      this.bundle.renderer.shadowMap.autoUpdate = true;
-      disposeWorld(this.bundle);
-    }
+    if (this.bundle) disposeWorld(this.bundle);
     this.container.remove();
     delete window.__autopilot;
   }

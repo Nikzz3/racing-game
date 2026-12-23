@@ -5,6 +5,7 @@ import { createScene, disposeRenderer, disposeWorld, updateSun, type SceneBundle
 import { buildTrack } from "./trackMesh";
 import { registerLibrary } from "./models";
 import { capPixelRatio, downgradeQuality, type RenderQuality } from "./quality";
+import { NEAR_SHADOW_EXTENT } from "./sunlight";
 import { dressStart } from "./starting-grid";
 import { clearance } from "./valley";
 
@@ -122,21 +123,27 @@ describe("sky and lighting", () => {
       expect(fog.color.equals(uniforms.horizon.value as THREE.Color)).toBe(true);
       expect(bundle.renderer.shadowMap.type).toBe(THREE.PCFShadowMap);
       expect(bundle.sun.castShadow).toBe(true);
-      expect(bundle.sun.shadow.mapSize.x).toBe(1024);
-      expect(bundle.sun.shadow.camera.right).toBe(48);
+      expect(bundle.sun.shadow.mapSize.x).toBe(2048);
+      expect(bundle.sun.shadow.camera.right).toBe(NEAR_SHADOW_EXTENT);
       disposeWorld(bundle);
     },
   );
 
-  it("scales shadow map size, frustum and enabled state by quality tier", () => {
+  it("scales shadow map size and enabled state by quality tier", () => {
     const high = world("sunset", HIGH_QUALITY);
     expect(high.sun.castShadow).toBe(true);
-    expect([high.sun.shadow.mapSize.x, high.sun.shadow.camera.right]).toEqual([1024, 48]);
+    expect([high.sun.shadow.mapSize.x, high.sun.shadow.camera.right]).toEqual([
+      2048,
+      NEAR_SHADOW_EXTENT,
+    ]);
     disposeWorld(high);
 
     const medium = world("sunset", MEDIUM_QUALITY);
     expect(medium.sun.castShadow).toBe(true);
-    expect([medium.sun.shadow.mapSize.x, medium.sun.shadow.camera.right]).toEqual([512, 42]);
+    expect([medium.sun.shadow.mapSize.x, medium.sun.shadow.camera.right]).toEqual([
+      1024,
+      NEAR_SHADOW_EXTENT,
+    ]);
     disposeWorld(medium);
 
     const low = world("sunset", LOW_QUALITY);
@@ -253,7 +260,7 @@ describe("sky and lighting", () => {
 });
 
 describe("valley and treeline chunking", () => {
-  it("chunks terrain into 3x3 cells, forest into <=4x4 non-shadow-casting cells, and scales by tier", () => {
+  it("chunks terrain into 3x3 cells, forest into <=4x4 cells that shade the circuit above the low tier, and scales by tier", () => {
     const high = world("sunset", HIGH_QUALITY);
     const medium = world("sunset", MEDIUM_QUALITY);
     const low = world("sunset", LOW_QUALITY);
@@ -278,11 +285,10 @@ describe("valley and treeline chunking", () => {
     expect(
       highForest.children.every(
         (child) =>
-          child instanceof THREE.Mesh &&
-          !child.castShadow &&
-          child.geometry.boundingSphere !== null,
+          child instanceof THREE.Mesh && child.castShadow && child.geometry.boundingSphere !== null,
       ),
     ).toBe(true);
+    expect(lowForest.children.every((child) => !child.castShadow)).toBe(true);
     expect(triangleCount(highForest)).toBeGreaterThan(triangleCount(mediumForest));
     expect(triangleCount(mediumForest)).toBeGreaterThan(triangleCount(lowForest));
 
@@ -508,7 +514,7 @@ function buildTrackForTier(tier: "high" | "medium" | "low") {
 }
 
 describe("track and starting grid optimizations", () => {
-  it("instances grandstands and simplifies road materials on medium and low tiers", () => {
+  it("instances grandstands and simplifies road materials on the low tier only", () => {
     const map = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     const normalMap = new THREE.DataTexture(new Uint8Array(4), 1, 1);
     const gravel = new THREE.MeshStandardMaterial({ name: "gravel_concrete", map, normalMap });
@@ -540,8 +546,8 @@ describe("track and starting grid optimizations", () => {
 
     const medium = buildTrackForTier("medium");
     expect(medium.byName.get("Fine asphalt")).toBeInstanceOf(THREE.MeshStandardMaterial);
-    expect(medium.byName.get("Signal vermilion")).toBeInstanceOf(THREE.MeshLambertMaterial);
-    expect(medium.byName.get("gravel_concrete")).toBeInstanceOf(THREE.MeshLambertMaterial);
+    expect(medium.byName.get("Signal vermilion")).toBeInstanceOf(THREE.MeshStandardMaterial);
+    expect(medium.byName.get("gravel_concrete")).toBeInstanceOf(THREE.MeshStandardMaterial);
 
     const low = buildTrackForTier("low");
     expect(low.byName.get("Fine asphalt")).toBeInstanceOf(THREE.MeshLambertMaterial);
