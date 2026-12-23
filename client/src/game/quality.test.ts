@@ -156,7 +156,7 @@ describe("renderQuality", () => {
     const { renderQuality } = await load();
     expect(renderQuality()).toMatchObject({
       tier: "high",
-      antialias: true,
+      antialias: false,
       shadows: true,
       maxPixelRatio: 1.5,
       minPixelRatio: 0.85,

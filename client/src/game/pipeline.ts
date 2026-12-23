@@ -417,6 +417,7 @@ export class Pipeline {
   private readonly down: FullScreenQuad[];
   private readonly up: FullScreenQuad;
   private readonly final: FullScreenQuad;
+  private readonly calm = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
   private readonly size = new THREE.Vector2();
   private readonly lastView = new THREE.Matrix4();
   private readonly lastEye = new THREE.Vector3();
@@ -622,7 +623,7 @@ export class Pipeline {
     this.draw(this.temporal, output);
     this.history = [previous, output];
     let picture = output;
-    if (this.motion && this.moved && !this.fresh) {
+    if (this.motion && this.moved && !this.fresh && !this.calm?.matches) {
       const motion = (this.motion.material as THREE.ShaderMaterial).uniforms;
       motion.tColor.value = output.texture;
       motion.shutter.value = (SHUTTER * (1000 / 60)) / frameMs;

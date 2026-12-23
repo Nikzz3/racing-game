@@ -1,7 +1,8 @@
 export type QualityTier = "high" | "medium" | "low";
 export interface RenderQuality {
   tier: QualityTier;
-  /** MSAA is fixed when a context is created, so only a new renderer picks up a change. */
+  /** MSAA of the canvas, fixed when a context is created. Above the low tier the pipeline
+   * averages frames instead (pipeline.ts) and only copies its result to the canvas. */
   antialias: boolean;
   maxPixelRatio: number;
   /** How far adaptive resolution may lower a race's pixel ratio before giving up a tier. */
@@ -15,13 +16,12 @@ export interface RenderQuality {
 // slow laps (docs/agents/e2e-testing.md). Nothing in the suite asserts on either.
 export const CHEAP_RENDER = Boolean(import.meta.env.VITE_E2E);
 
-// MSAA is nearly free on Apple's tile-based GPUs but roughly doubles frame time on
-// Intel and AMD integrated graphics, which also pay heavily for pixel ratio and
-// anisotropic filtering of the ground at grazing angles.
+// Intel and AMD integrated graphics pay heavily for pixel ratio and for anisotropic
+// filtering of the ground at grazing angles.
 const TIERS: Record<QualityTier, RenderQuality> = {
   high: {
     tier: "high",
-    antialias: true,
+    antialias: false,
     maxPixelRatio: 1.5,
     minPixelRatio: 0.85,
     shadows: true,

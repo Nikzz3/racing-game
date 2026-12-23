@@ -17,7 +17,8 @@ curve), `scene.ts` (light, probe, presets), `surfaces.ts`, `forest.ts` and `gras
 3. **Composite**: occlusion, screen-space reflections, height fog with sun scattering.
 4. **Velocity** from depth: the camera's motion, or a car's own rigid motion for pixels inside
    its box. Scene children with `userData.actor` are cars.
-5. **Temporal anti-aliasing**, then **motion blur**, **bloom**, and the final pass (sharpen,
+5. **Temporal anti-aliasing**, then **motion blur** (off under
+   `prefers-reduced-motion`), **bloom**, and the final pass (sharpen,
    AgX film curve and grade, dither).
 6. **Name tags** (`LABEL_LAYER`) on top, never blurred.
 
