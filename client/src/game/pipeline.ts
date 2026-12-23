@@ -26,11 +26,13 @@ interface Effects {
   shafts: number;
   reflections: boolean;
   motionBlur: number;
+  /** Fewer reads per pixel in the full-screen passes, for GPUs that share the system's memory. */
+  lean: boolean;
 }
 
 const EFFECTS: Record<Exclude<QualityTier, "low">, Effects> = {
-  high: { occlusion: 12, shafts: 14, reflections: true, motionBlur: 10 },
-  medium: { occlusion: 6, shafts: 6, reflections: false, motionBlur: 0 },
+  high: { occlusion: 12, shafts: 14, reflections: true, motionBlur: 10, lean: false },
+  medium: { occlusion: 5, shafts: 4, reflections: false, motionBlur: 0, lean: true },
 };
 const BLOOM_LEVELS = 6;
 const MAX_ACTORS = 8;
@@ -134,9 +136,16 @@ uniform vec2 airPixel;
 vec2 airAt( float z ) {
   vec2 sum = vec2( 0.0 );
   float total = 0.0;
-  for ( int x = -1; x <= 1; x ++ )
-    for ( int y = -1; y <= 1; y ++ ) {
-      vec2 uv = vUv + vec2( x, y ) * airPixel;
+  #ifdef LEAN
+    const int FROM = 0;
+    vec2 centre = ( floor( vUv / airPixel - 0.5 ) + 0.5 ) * airPixel;
+  #else
+    const int FROM = -1;
+    vec2 centre = vUv;
+  #endif
+  for ( int x = FROM; x <= 1; x ++ )
+    for ( int y = FROM; y <= 1; y ++ ) {
+      vec2 uv = centre + vec2( x, y ) * airPixel;
       float w = 0.0005 + max( 0.0, 1.0 - abs( metres( texture2D( tDepth, uv ).r ) - z ) / ( 0.04 * z + 0.05 ) );
       sum += texture2D( tAir, uv ).rg * w;
       total += w;
@@ -219,15 +228,14 @@ void main() {
 }`;
 
 /** Screen motion since the last frame: the camera's from depth, a car's from its own rigid motion. */
-const VELOCITY_PASS = /* glsl */ `
-${SPACE}
+const MOTION = /* glsl */ `
 uniform mat4 lastView;
 uniform vec2 jitter;
 uniform int actors;
 uniform mat4 actorInverse[ ${MAX_ACTORS} ];
 uniform mat4 actorLast[ ${MAX_ACTORS} ];
-void main() {
-  vec4 world = cameraWorld * vec4( viewAt( vUv ), 1.0 );
+vec2 motionAt( vec2 uv, float depth ) {
+  vec4 world = cameraWorld * vec4( viewAt( uv, metres( depth ) ), 1.0 );
   vec4 last = lastView * world;
   for ( int i = 0; i < ${MAX_ACTORS}; i ++ ) {
     if ( i >= actors ) break;
@@ -237,14 +245,27 @@ void main() {
       break;
     }
   }
-  gl_FragColor = vec4( vUv - jitter - ( last.xy / last.w * 0.5 + 0.5 ), 0.0, 1.0 );
+  return uv - jitter - ( last.xy / last.w * 0.5 + 0.5 );
+}
+`;
+
+const VELOCITY_PASS = /* glsl */ `
+${SPACE}
+${MOTION}
+void main() {
+  gl_FragColor = vec4( motionAt( vUv, texture2D( tDepth, vUv ).r ), 0.0, 1.0 );
 }`;
 
 const TEMPORAL_PASS = /* glsl */ `
-uniform sampler2D tColor, tHistory, tVelocity, tDepth;
-uniform vec2 pixel;
+${SPACE}
+${MOTION}
+uniform sampler2D tColor, tHistory, tVelocity;
 uniform float keep, slack;
-varying vec2 vUv;
+#ifdef LEAN
+  const float NEIGHBOURS = 5.0;
+#else
+  const float NEIGHBOURS = 9.0;
+#endif
 // Compress highlights while averaging, so one bright sample cannot flicker.
 vec3 pack( vec3 c ) { c /= 1.0 + max( c.r, max( c.g, c.b ) ); return vec3( dot( c, vec3( 0.25, 0.5, 0.25 ) ), dot( c, vec3( 0.5, 0.0, -0.5 ) ), dot( c, vec3( -0.25, 0.5, -0.25 ) ) ); }
 vec3 unpack( vec3 c ) { float t = c.x - c.z; c = vec3( t + c.y, c.x + c.z, t - c.y ); return max( c, 0.0 ) / max( 1.0 - max( c.r, max( c.g, c.b ) ), 0.004 ); }
@@ -267,6 +288,9 @@ void main() {
   float closest = 1.0;
   for ( int x = -1; x <= 1; x ++ )
     for ( int y = -1; y <= 1; y ++ ) {
+      #ifdef LEAN
+        if ( x != 0 && y != 0 ) continue;
+      #endif
       vec2 uv = vUv + vec2( x, y ) * pixel;
       vec3 c = pack( texture2D( tColor, uv ).rgb );
       if ( x == 0 && y == 0 ) now = c;
@@ -275,10 +299,14 @@ void main() {
       float d = texture2D( tDepth, uv ).r;
       if ( d < closest ) { closest = d; nearest = uv; }
     }
-  mean /= 9.0;
-  vec3 spread = sqrt( max( square / 9.0 - mean * mean, 0.0 ) ) * slack;
+  mean /= NEIGHBOURS;
+  vec3 spread = sqrt( max( square / NEIGHBOURS - mean * mean, 0.0 ) ) * slack;
   // Outlines move with whatever is in front.
-  vec2 velocity = texture2D( tVelocity, nearest ).rg;
+  #ifdef LEAN
+    vec2 velocity = motionAt( nearest, closest );
+  #else
+    vec2 velocity = texture2D( tVelocity, nearest ).rg;
+  #endif
   vec2 uv = vUv - velocity;
   vec3 old = pack( history( uv ) );
   vec3 offset = ( old - mean ) / max( spread, 0.0001 );
@@ -403,15 +431,17 @@ function target(type: THREE.TextureDataType, format: THREE.PixelFormat = THREE.R
 export class Pipeline {
   private readonly scene3d: THREE.WebGLRenderTarget;
   private readonly air = target(THREE.UnsignedByteType);
-  private readonly lit = target(THREE.HalfFloatType);
+  private readonly lit: THREE.WebGLRenderTarget;
   private readonly velocity = target(THREE.HalfFloatType, THREE.RGFormat);
   private history = [target(THREE.HalfFloatType), target(THREE.HalfFloatType)];
   private readonly moved: THREE.WebGLRenderTarget | null;
-  private readonly glare = Array.from({ length: BLOOM_LEVELS }, () => target(THREE.HalfFloatType));
+  private readonly glare: THREE.WebGLRenderTarget[];
+  private readonly glareShift: number;
   private readonly space: Uniforms;
   private readonly airPass: FullScreenQuad;
   private readonly composite: FullScreenQuad;
-  private readonly velocityPass: FullScreenQuad;
+  private readonly velocityPass: FullScreenQuad | null;
+  private readonly motionSpace: Uniforms;
   private readonly temporal: FullScreenQuad;
   private readonly motion: FullScreenQuad | null;
   private readonly down: FullScreenQuad[];
@@ -451,6 +481,16 @@ export class Pipeline {
     outdoors: boolean,
   ) {
     const effects = EFFECTS[tier];
+    const lean: Record<string, unknown> = effects.lean ? { LEAN: 1 } : {};
+    // Half the size of half floats, and enough for what is drawn once and not fed back.
+    const passing = () =>
+      effects.lean
+        ? target(THREE.UnsignedInt101111Type, THREE.RGBFormat)
+        : target(THREE.HalfFloatType);
+    this.lit = passing();
+    // The glow is wide and faint: starting it at a quarter of the size shows no difference.
+    this.glareShift = effects.lean ? 1 : 0;
+    this.glare = Array.from({ length: BLOOM_LEVELS - this.glareShift }, passing);
     this.scene3d = new THREE.WebGLRenderTarget(1, 1, {
       type: THREE.HalfFloatType,
       depthTexture: new THREE.DepthTexture(1, 1, THREE.UnsignedIntType),
@@ -491,25 +531,31 @@ export class Pipeline {
         STRIDE: outdoors ? "1.42" : "1.17",
         ...(effects.reflections || !outdoors ? { REFLECTIONS: 1 } : {}),
         ...(outdoors ? { FOG: 1 } : {}),
+        ...lean,
       },
     );
-    this.velocityPass = pass(VELOCITY_PASS, {
+    this.motionSpace = {
       ...this.space,
       lastView: { value: this.lastView },
       jitter: { value: new THREE.Vector2() },
       actors: { value: 0 },
       actorInverse: { value: this.actorInverse },
       actorLast: { value: this.actorLast },
-    });
-    this.temporal = pass(TEMPORAL_PASS, {
-      tColor: { value: this.lit.texture },
-      tHistory: { value: null },
-      tVelocity: { value: this.velocity.texture },
-      tDepth: depth,
-      pixel,
-      keep: { value: 0 },
-      slack: { value: 1 },
-    });
+    };
+    // Motion blur reads the motion again; without it the temporal pass works it out itself.
+    this.velocityPass = effects.lean ? null : pass(VELOCITY_PASS, this.motionSpace);
+    this.temporal = pass(
+      TEMPORAL_PASS,
+      {
+        ...this.motionSpace,
+        tColor: { value: this.lit.texture },
+        tHistory: { value: null },
+        tVelocity: { value: this.velocity.texture },
+        keep: { value: 0 },
+        slack: { value: 1 },
+      },
+      lean,
+    );
     // Speed is for the road; the garage's slow dolly must keep the car on show sharp.
     this.moved = outdoors && effects.motionBlur > 0 ? target(THREE.HalfFloatType) : null;
     this.motion = this.moved
@@ -599,6 +645,9 @@ export class Pipeline {
     (cameraWorld.value as THREE.Matrix4).copy(camera.matrixWorld);
     phase.value = (this.frame * 0.61803399) % 1;
 
+    // Already up to date, and drawn twice: once here and once for its name tags.
+    const { matrixWorldAutoUpdate } = scene;
+    scene.matrixWorldAutoUpdate = false;
     renderer.setRenderTarget(this.scene3d);
     renderer.render(scene, camera);
     elements[8] = ox;
@@ -614,10 +663,9 @@ export class Pipeline {
     const composite = (this.composite.material as THREE.ShaderMaterial).uniforms;
     (composite.worldView.value as THREE.Matrix4).copy(camera.matrixWorldInverse);
     this.draw(this.composite, this.lit);
-    const velocity = (this.velocityPass.material as THREE.ShaderMaterial).uniforms;
     // Raising the projection's offset moves the picture the other way.
-    (velocity.jitter.value as THREE.Vector2).set(-jx / width, -jy / height);
-    this.draw(this.velocityPass, this.velocity);
+    (this.motionSpace.jitter.value as THREE.Vector2).set(-jx / width, -jy / height);
+    if (this.velocityPass) this.draw(this.velocityPass, this.velocity);
 
     const [output, previous] = this.history;
     const temporal = (this.temporal.material as THREE.ShaderMaterial).uniforms;
@@ -638,6 +686,7 @@ export class Pipeline {
     (this.final.material as THREE.ShaderMaterial).uniforms.tColor.value = picture.texture;
     this.draw(this.final, null);
     this.drawLabels(scene, camera);
+    scene.matrixWorldAutoUpdate = matrixWorldAutoUpdate;
 
     this.lastView.copy(this.view);
     this.lastEye.copy(this.eye);
@@ -659,7 +708,7 @@ export class Pipeline {
       if (last) last.copy(actor.matrixWorld);
       else this.lastPose.set(actor, actor.matrixWorld.clone());
     }
-    (this.velocityPass.material as THREE.ShaderMaterial).uniforms.actors.value = count;
+    this.motionSpace.actors.value = count;
   }
 
   private bloom(picture: THREE.WebGLRenderTarget): void {
@@ -716,7 +765,10 @@ export class Pipeline {
     const half = [Math.max(1, Math.ceil(width / 2)), Math.max(1, Math.ceil(height / 2))] as const;
     this.air.setSize(...half);
     this.glare.forEach((level, i) =>
-      level.setSize(Math.max(1, half[0] >> i), Math.max(1, half[1] >> i)),
+      level.setSize(
+        Math.max(1, half[0] >> (i + this.glareShift)),
+        Math.max(1, half[1] >> (i + this.glareShift)),
+      ),
     );
     (this.space.pixel.value as THREE.Vector2).set(1 / width, 1 / height);
     const { airPixel } = (this.composite.material as THREE.ShaderMaterial).uniforms;

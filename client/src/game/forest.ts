@@ -196,6 +196,8 @@ function litNeedles(map: THREE.Texture): THREE.Material {
     alphaTest: 0.32,
     roughness: 0.82,
   });
+  // Boughs are too ragged to show a finely filtered shadow (sunlight.ts).
+  Object.assign(material, { defines: { STANDARD: "", FOLIAGE: 1 } });
   // The cards stand for a round tree: both faces keep the normal of its outside.
   material.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader

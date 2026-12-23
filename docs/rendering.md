@@ -43,12 +43,18 @@ drawing (the intro, the garage) must draw those first.
 
 ## Quality tiers
 
-|                 | High                     | Medium                      | Low                    |
-| --------------- | ------------------------ | --------------------------- | ---------------------- |
-| Pipeline        | all of it                | no reflections, motion blur | none, direct to canvas |
-| Shadows         | 2048 near + 4096 circuit | 1024 near + 2048 circuit    | contact shade only     |
-| World materials | physical, relief         | physical, relief            | Lambert                |
-| Firs            | boughs to 105 m, grass   | boughs to 45 m              | unlit cards            |
+|                 | High                     | Medium                              | Low                    |
+| --------------- | ------------------------ | ----------------------------------- | ---------------------- |
+| Pipeline        | all of it                | no reflections, motion blur         | none, direct to canvas |
+| Shadows         | 2048 near + 4096 circuit | 1024 near, cars only + 4096 circuit | contact shade only     |
+| World materials | physical, relief         | physical, relief                    | Lambert                |
+| Firs            | boughs to 105 m, grass   | boughs to 45 m                      | unlit cards            |
+
+Medium starts on integrated GPUs that share the system's memory, where reads per pixel decide
+the frame time. It keeps the look with a lean version of the same passes (`LEAN` in
+`pipeline.ts`, `leanSunlight` in `sunlight.ts`): what stands still is shaded by the circuit map
+alone, temporal anti-aliasing works out motion itself, and bloom starts at a quarter of the
+size. Measure medium on such a GPU before adding to it.
 
 The low tier is for GPUs that struggle, so nothing here may add cost to it. A context without
 `EXT_color_buffer_float` also draws directly. When a race runs slow, `AdaptiveResolution`

@@ -52,7 +52,8 @@ const { positionals, values } = parseArgs({
     headed: { type: "boolean", default: false },
   },
 });
-const [width, height] = values.size.split("x").map(Number);
+const [fullWidth, fullHeight] = values.size.split("x").map(Number);
+const [width, height] = positionals[0] === "measure" ? [640, 360] : [fullWidth, fullHeight];
 const FPS = 60;
 const COUNTDOWN_MS = 1500;
 /** When the race is called on the game's clock: past loading, the pull-back and the toasts. */
@@ -248,16 +249,23 @@ const quantile = (sorted: number[], q: number) => sorted[Math.floor((sorted.leng
 /** Every --url in turn, round after round, so a busy machine slows all of them alike. */
 async function measure(): Promise<void> {
   const labels = values.name.split(",");
-  const runs = [];
-  for (const [index, url] of values.url.entries()) {
-    const browser = await launch();
-    const page = await toRace(browser, url);
-    await page.evaluate((n) => window.__stage.step(n), (COUNTDOWN_MS / 1000 + 1) * FPS);
-    runs.push({ label: labels[index] ?? url, browser, page, times: [] as number[] });
+  const runs = await Promise.all(
+    values.url.map(async (url, index) => {
+      const browser = await launch();
+      const page = await toRace(browser, url);
+      await page.evaluate((n) => window.__stage.step(n), (COUNTDOWN_MS / 1000 + 1) * FPS);
+      return { label: labels[index] ?? url, browser, page, times: [] as number[] };
+    }),
+  );
+  // Playing up to the race in a small window saves minutes; only the measured frames are full size.
+  for (const { page } of runs) {
+    await page.setViewportSize({ width: fullWidth, height: fullHeight });
+    await page.evaluate(() => window.__stage.present());
+    await page.evaluate(() => window.__stage.step(5));
   }
   for (let round = 0; round < Number(values.rounds); round++)
     for (const run of runs)
-      run.times.push(...(await run.page.evaluate(() => window.__stage.measure(90))));
+      run.times.push(...(await run.page.evaluate(() => window.__stage.measure(30))));
   const report = runs.map(({ label, times }) => {
     const sorted = times.sort((a, b) => a - b);
     const pick = (q: number) => Number(quantile(sorted, q).toFixed(2));
@@ -272,7 +280,7 @@ async function measure(): Promise<void> {
   });
   console.table(report);
   writeFileSync(join(values.out, `measure-${values.tier ?? "auto"}.json`), JSON.stringify(report));
-  for (const run of runs) await run.browser.close();
+  await Promise.all(runs.map((run) => run.browser.close()));
 }
 
 mkdirSync(values.out, { recursive: true });

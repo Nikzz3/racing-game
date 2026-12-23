@@ -69,8 +69,63 @@ float sunVisible = 1.0;
     return mix( ${CANOPY_LIGHT} * smoothstep( 12.0, 40.0, gap ), 1.0, lit / 12.0 );
   }
 
+  vec2 leanDisk( float i, float count ) {
+    return vec2( cos( i * 2.39996323 ), sin( i * 2.39996323 ) ) * sqrt( ( i + 0.5 ) / count );
+  }
+
+  // The lean filter, for GPUs that read textures slowly. All that stands still comes from the
+  // circuit's map, so the near map holds only cars, and most of the road needs four reads of it.
+  float leanSunlight( float turn, float depth ) {
+    float sun = 1.0;
+    // Turn a fixed pattern once instead of working out every direction.
+    float angle = turn * 6.2831853, c = cos( angle ), k = sin( angle );
+    mat2 spin = mat2( c, k, - k, c );
+    vec3 far = vDirectionalShadowCoord[ 1 ].xyz;
+    if ( all( lessThan( abs( far - 0.5 ), vec3( 0.5 ) ) ) ) {
+      far.z += directionalLightShadows[ 1 ].shadowBias;
+      vec2 texel = 1.6 / directionalLightShadows[ 1 ].shadowMapSize;
+      #ifdef FOLIAGE
+        const float TAPS = 1.0;
+      #else
+        const float TAPS = 3.0;
+      #endif
+      float lit = 0.0, gap = 0.0;
+      for ( float i = 0.0; i < TAPS; i ++ ) {
+        float d = sunDepth( directionalShadowMap[ 1 ], far.xy + spin * leanDisk( i, TAPS ) * texel );
+        lit += step( far.z, d );
+        gap = max( gap, far.z - d );
+      }
+      sun = mix( ${CANOPY_LIGHT} * smoothstep( 12.0, 40.0, gap * depth ), 1.0, lit / TAPS );
+    }
+    #ifndef FOLIAGE
+      vec3 at = vDirectionalShadowCoord[ 0 ].xyz;
+      if ( sun > 0.0 && directionalLightShadows[ 0 ].shadowIntensity > 0.0
+        && all( lessThan( abs( at - 0.5 ), vec3( 0.49 ) ) ) ) {
+        const float METRES = ${(2 * NEAR_SHADOW_EXTENT).toFixed(1)};
+        at.z += directionalLightShadows[ 0 ].shadowBias;
+        float blockers = 0.0, near = 0.0;
+        for ( float i = 0.0; i < 4.0; i ++ ) {
+          float d = sunDepth( directionalShadowMap[ 0 ], at.xy + spin * leanDisk( i, 4.0 ) * ( 0.3 / METRES ) );
+          if ( d < at.z ) { blockers ++; near += d; }
+        }
+        if ( blockers > 0.0 ) {
+          float gap = ( at.z - near / blockers ) * ${(NEAR_SHADOW_DEPTH - 1).toFixed(1)};
+          float radius = clamp( gap * ${SUN_SOFTNESS} / METRES, 1.2 / directionalLightShadows[ 0 ].shadowMapSize.x, 0.3 / METRES );
+          float lit = 0.0;
+          for ( float i = 0.0; i < 5.0; i ++ )
+            lit += step( at.z, sunDepth( directionalShadowMap[ 0 ], at.xy + spin * leanDisk( i, 5.0 ) * radius ) );
+          sun *= lit / 5.0;
+        }
+      }
+    #endif
+    return sun;
+  }
+
   float sunlight() {
     float turn = sunNoise();
+    // The circuit's radius is three's default of 1, or the depth of its map in metres (circuitSun).
+    float lean = directionalLightShadows[ 1 ].shadowRadius;
+    if ( lean > 1.0 ) return leanSunlight( turn, lean );
     vec3 at = vDirectionalShadowCoord[ 0 ].xyz;
     vec2 edge = abs( at.xy - 0.5 );
     float inside = ( 1.0 - smoothstep( 0.43, 0.49, max( edge.x, edge.y ) ) )
@@ -121,6 +176,7 @@ export function circuitSun(
   sunOffset: THREE.Vector3,
   bounds: THREE.Box3,
   width: number,
+  lean = false,
 ): THREE.DirectionalLight {
   const light = new THREE.DirectionalLight(0x000000, 0);
   const forward = sunOffset.clone().normalize();
@@ -158,6 +214,7 @@ export function circuitSun(
   light.shadow.mapSize.set(width, 2 ** Math.round(Math.log2(height)));
   light.shadow.bias = -0.0006;
   light.shadow.normalBias = 0.35;
+  if (lean) light.shadow.radius = size.z + 19;
   light.shadow.autoUpdate = false;
   light.shadow.needsUpdate = true;
   light.castShadow = true;

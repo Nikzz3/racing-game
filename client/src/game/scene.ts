@@ -27,6 +27,8 @@ export interface SceneBundle {
 }
 
 interface BakedLight {
+  /** What stands still and casts a shadow. On medium only the circuit's map ever draws it. */
+  casters: THREE.Object3D[];
   probe: THREE.WebGLRenderTarget;
   circuit: THREE.DirectionalLight;
   /** The start line, where the probe stands. */
@@ -162,7 +164,8 @@ export function createScene(
     const circuit = circuitSun(
       light.offset,
       circuitBounds(samples),
-      quality.tier === "high" ? 4096 : 2048,
+      4096,
+      quality.tier === "medium",
     );
     scene.add(circuit, circuit.target);
     pipeline.enter(air(sky, light, fog), circuit);
@@ -173,6 +176,7 @@ export function createScene(
       probe: captureSky(renderer, horizon, heavens),
       circuit,
       start: samples[0],
+      casters: [],
       done: false,
       handleEvent() {
         this.done = false;
@@ -249,6 +253,16 @@ function skyColor({ material }: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMat
   return zenith.value.clone().add(horizon.value).lerp(glow.value, 0.35);
 }
 
+function staticCasters(scene: THREE.Scene): THREE.Object3D[] {
+  const casters: THREE.Object3D[] = [];
+  for (const child of scene.children)
+    if (!child.userData.actor)
+      child.traverse((part) => {
+        if (part instanceof THREE.Mesh && part.castShadow) casters.push(part);
+      });
+  return casters;
+}
+
 /**
  * Bake what never changes: the circuit's shadows, then a probe of the finished valley, whose
  * hills, firs and sunlit grass light the cars and the undersides of everything.
@@ -256,6 +270,7 @@ function skyColor({ material }: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMat
 function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
   if (!pipeline || !baked || baked.done) return;
   baked.done = true;
+  for (const caster of baked.casters) caster.castShadow = true;
   const sky = scene.getObjectByName("sky") as THREE.Mesh<
     THREE.BufferGeometry,
     THREE.ShaderMaterial
@@ -270,6 +285,10 @@ function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
   const showCars = hide((child) => !child.userData.actor);
   pipeline.render(scene, camera);
   showCars();
+  if (renderQuality().tier === "medium") {
+    baked.casters = staticCasters(scene);
+    for (const caster of baked.casters) caster.castShadow = false;
+  }
   // Only the land: from its fixed spot the road would throw the sun's glare into every car.
   const showAll = hide(
     (child) => child === sky || child.name === "scenery" || child instanceof THREE.Light,
