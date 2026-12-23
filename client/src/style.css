@@ -2566,7 +2566,8 @@ a {
 }
 .hud-map {
   --map-h: 170px;
-  /* One circuit unit: the map's viewBox is 500 units tall. */
+  /* One map unit: the panel is 530 by 500 of them, whatever the circuit's size (circuitMap in
+     hud.ts), so lines and markers keep their thickness on every circuit. */
   --map-unit: calc(var(--map-h) / 500);
   position: absolute;
   left: 35px;
@@ -2580,6 +2581,7 @@ a {
   width: calc(530 * var(--map-unit));
   height: var(--map-h);
   margin: 0 auto;
+  --map-metre: calc(var(--map-unit) / var(--map-metres-per-unit));
 }
 .hud-map svg {
   display: block;
@@ -2590,13 +2592,13 @@ a {
 .hud-map path {
   fill: none;
   stroke: #fff9efdf;
-  stroke-width: 9;
+  stroke-width: calc(9px * var(--map-metres-per-unit));
   stroke-linejoin: round;
 }
 /* A pre-drawn shadow: a drop-shadow filter would re-blur the map on every repaint. */
 .hud-map .hud-map-shadow {
   stroke: #060d1aaa;
-  stroke-width: 20;
+  stroke-width: calc(20px * var(--map-metres-per-unit));
 }
 /* Markers move by transform on their own layers (see placeMapDot in hud.ts), so the
    static track above is rasterized once. */
@@ -2611,8 +2613,8 @@ a {
   background: var(--accent);
   box-shadow: 0 1px 3px #0009;
   transform: translate3d(
-    calc((var(--x, 0) + 265) * var(--map-unit) - 50%),
-    calc((var(--z, 0) + 250) * var(--map-unit) - 50%),
+    calc((var(--x, 0) - var(--map-left)) * var(--map-metre) - 50%),
+    calc((var(--z, 0) - var(--map-top)) * var(--map-metre) - 50%),
     0
   );
   will-change: transform;

@@ -21,6 +21,7 @@ Before calling a change done or pushing it, prove it the way a player would see 
 | Daily Challenge                                      | `daily-challenge`                                                           |
 | Lobby: Garage, Circuit, Race Setup                   | `garage-and-circuits` (and the feature the setting feeds)                   |
 | HUD, input, touch, gamepad, sound                    | `controls-and-sound`                                                        |
+| The HUD's circuit map, or a new Track                | `circuit-map`                                                               |
 | A Track's geometry                                   | `npm run track:check`, then `garage-and-circuits`                           |
 | `desktop/`                                           | `desktop-app`, then release it (AGENTS.md, "Desktop releases")              |
 | Docs, CI, `rl/` only                                 | No journey                                                                  |
