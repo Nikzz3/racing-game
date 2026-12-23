@@ -5,6 +5,7 @@ import { createScene, disposeRenderer, disposeWorld, updateSun, type SceneBundle
 import { buildTrack } from "./trackMesh";
 import { registerLibrary } from "./models";
 import { capPixelRatio, downgradeQuality, type RenderQuality } from "./quality";
+import { LABEL_LAYER } from "./pipeline";
 import { NEAR_SHADOW_EXTENT } from "./sunlight";
 import { dressStart } from "./starting-grid";
 import { clearance } from "./valley";
@@ -166,6 +167,13 @@ describe("sky and lighting", () => {
     const up = new THREE.Vector3().crossVectors(forward, right);
     expect(second.dot(right)).toBeCloseTo(first.dot(right), 10);
     expect(second.dot(up)).toBeCloseTo(first.dot(up), 10);
+    disposeWorld(bundle);
+  });
+
+  it("shows name tags where no pipeline draws them over the picture", () => {
+    const bundle = world("sunset", LOW_QUALITY);
+    expect(bundle.pipeline).toBeNull();
+    expect(bundle.camera.layers.isEnabled(LABEL_LAYER)).toBe(true);
     disposeWorld(bundle);
   });
 

@@ -552,11 +552,15 @@ export class Pipeline {
     this.fresh = true;
   }
 
-  /** Link shaders for the target the scene is really drawn into; three keys programs on it. */
+  /** Link shaders for the target each part is really drawn into; three keys programs on it. */
   compile(object: THREE.Object3D, camera: THREE.Camera, scene?: THREE.Scene): void {
-    this.renderer.setRenderTarget(this.scene3d);
-    this.renderer.compile(object, camera, scene ?? null);
-    this.renderer.setRenderTarget(null);
+    const { renderer } = this;
+    renderer.setRenderTarget(this.scene3d);
+    renderer.compile(object, camera, scene ?? null);
+    renderer.setRenderTarget(null);
+    object.traverse((part) => {
+      if (part instanceof THREE.Sprite) renderer.compile(part, camera, scene ?? null);
+    });
   }
 
   /** `actors` move on their own: their pixels follow them, not the ground they pass. */

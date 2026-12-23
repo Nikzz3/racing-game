@@ -181,7 +181,8 @@ export function createScene(
   for (const child of scene.children)
     if (child !== sun && child !== sun.target) freezeStatic(child);
   scene.matrixAutoUpdate = false;
-  camera.layers.enable(LABEL_LAYER);
+  // The pipeline draws name tags itself, over the finished picture.
+  if (!pipeline) camera.layers.enable(LABEL_LAYER);
   return {
     scene,
     camera,
