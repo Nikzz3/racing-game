@@ -5,6 +5,7 @@ import { CAR_VARIANTS, ROAD_HALF_WIDTH, TRACKS } from "@racing/shared";
 import { animateCar, createCarMesh } from "./car";
 import { createAssetLoader, getMaterial, getModel, registerLibrary } from "./models";
 import { garageBayX } from "../ui/garage-camera";
+import { visibleSides } from "../../scripts/visible-sides";
 
 // Node cannot decode browser images. Validate their embedded bytes, then leave
 // pixel decoding to the browser check while these tests exercise real meshes.
@@ -119,7 +120,47 @@ describe("Blender asset integration", () => {
     getModel(`car:${variant}`)!.traverse((part) => {
       if (part instanceof THREE.Mesh) triangles += part.geometry.index!.count / 3;
     });
-    expect(triangles).toBeLessThan(30_000);
+    expect(triangles).toBeLessThan(33_000);
+  });
+
+  // Panels exported inside-out, or crumpled by simplification, vanish under backface culling
+  // and let the road show through the car.
+  it.each(CAR_VARIANTS)("shows no culled panels from around the %s", (variant) => {
+    const car = createCarMesh("solid-test", undefined, variant);
+    car.updateMatrixWorld(true);
+    const corners: number[] = [];
+    const point = new THREE.Vector3();
+    car.traverse((part) => {
+      if (!(part instanceof THREE.Mesh) || part.name === "contact-shadow") return;
+      const material = part.material as THREE.Material;
+      if (material.transparent) return;
+      expect(material.side, material.name).toBe(THREE.FrontSide);
+      const { index } = part.geometry;
+      for (let corner = 0; corner < index!.count; corner++) {
+        part.getVertexPosition(index!.getX(corner), point);
+        corners.push(...point.applyMatrix4(part.matrixWorld).toArray());
+      }
+    });
+    const { front, back } = visibleSides(corners, [0, 12, 30, 60]);
+    const [shown, culled] = [front, back].map((side) => side.reduce((sum, n) => sum + n, 0));
+    expect(culled / (culled + shown)).toBeLessThan(0.01);
+  });
+
+  it.each([
+    ["tail", -1, 0.35],
+    ["nose", 1, 0.2],
+  ] as const)("shows no road through the Hyper's hollow %s", (_, end, lowest) => {
+    const car = createCarMesh("core-test", undefined, "race-future", { contactShadow: false });
+    car.updateMatrixWorld(true);
+    // Looking slightly down at the car, as the driving camera does.
+    const direction = new THREE.Vector3(0, -Math.tan(THREE.MathUtils.degToRad(12)), -end);
+    const ray = new THREE.Raycaster();
+    for (let x = -0.5; x <= 0.5; x += 0.1) {
+      for (let y = lowest; y <= 0.7; y += 0.05) {
+        ray.set(new THREE.Vector3(x, y, end * 2.1).addScaledVector(direction, -4), direction);
+        expect(ray.intersectObject(car, true), `gap at ${x}, ${y}`).not.toHaveLength(0);
+      }
+    }
   });
 
   it("batches race-future's opaque body surfaces and collapses its multi-part wheels to 4 draws", () => {
@@ -131,7 +172,8 @@ describe("Blender asset integration", () => {
     };
     visit(getModel("car:race-future")!);
     expect(surfaces.length).toBeGreaterThan(5);
-    expect(surfaces.length).toBeLessThanOrEqual(13);
+    // One of them is the core that makes the hollow shell solid.
+    expect(surfaces.length).toBeLessThanOrEqual(14);
 
     expect(wheelMeshes(getModel("car:race-future")!)).toHaveLength(4);
   });

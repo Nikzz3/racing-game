@@ -9,7 +9,7 @@ hierarchy, including hidden objects, and exclude cameras and lights.
 
 After every export, run `npm run optimize:glb -w client` before committing the GLB. The
 script (`client/scripts/optimize-glb.mjs`) rewrites the file in place. Apart from the
-tree simplification below, the output renders the same as the export:
+simplification below, the output renders the same as the export:
 
 - Any `nature:` model over 6,000 triangles is simplified to about 3,000 with
   meshoptimizer. The race scatters 220 trees, drawn in both the color and shadow passes,
@@ -18,6 +18,14 @@ tree simplification below, the output renders the same as the export:
   shading, but the canopies lose their small raised leaf clusters. The preview dioramas
   share the oak's meshes, so their trees are simplified too. The simplified models are far
   below the threshold, so a second run leaves them alone.
+- The two cars over 50,000 triangles (`car:race`, `car:race-future`) are simplified to about
+  a quarter, moving the coachwork by at most 5 mm.
+- Opaque materials become single-sided, so a panel that faces inwards is a hole in the car.
+  On those two cars the script looks at the body from all around, flips panels that show
+  only their back (Blender's mirrored halves can be inside-out) and gives a second face to
+  sheets seen from both sides. `asset-library.test.ts` fails if any car still shows a culled
+  panel. The Hyper's shell is hollow, so the script also puts a dark `car_core` mesh inside
+  it; translucent Pacers hide that mesh.
 - The 16-bit normal-map PNGs become 8-bit PNGs. Browsers decode textures to 8 bits per
   channel before WebGL upload, so what reaches the GPU stays the same. Other PNGs are
   recompressed losslessly, and JPEGs are not touched.

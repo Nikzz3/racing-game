@@ -269,7 +269,7 @@ function meshTriangleCount(mesh: THREE.Mesh): number {
 
 // Keep shadow casting on the 1–2 primary exterior bodywork shells; tiny accent sub-meshes
 // (bolts, trim badges) below this fraction of the main shell skip the shadow pass.
-const MIN_SHADOW_SHELL_RATIO = 0.15;
+const MIN_SHADOW_SHELL_RATIO = 0.25;
 
 export function createCarMesh(
   id: string,

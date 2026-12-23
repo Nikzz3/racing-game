@@ -9,7 +9,8 @@
 // 4. Over-dense meshes (broadleaf trees, high-poly cars, miniature previews, heavy garage
 //    props, and over-beveled track props) are simplified with meshoptimizer while keeping
 //    silhouettes, wheel contact bounds, headlights, garage floor/walls, and preview asphalt
-//    decks intact.
+//    decks intact. Car panels are turned to face the cameras, since culling (3) would
+//    otherwise open holes where they are inside-out or seen from both sides.
 // 5. Textures are capped at 1024px (512px for metallic/roughness maps) and encoded as WebP
 //    (EXT_texture_webp) to cut download size and GPU VRAM.
 // 6. Identical vertex/index buffers, meshes and images are deduplicated.
@@ -27,6 +28,7 @@ import {
   KHRMeshQuantization,
 } from "@gltf-transform/extensions";
 import {
+  compactPrimitive,
   dedup,
   prune,
   quantize,
@@ -35,6 +37,7 @@ import {
 } from "@gltf-transform/functions";
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from "meshoptimizer";
 import sharp from "sharp";
+import { visibleSides } from "./visible-sides.ts";
 
 const DEFAULT_PATH = fileURLToPath(
   new URL("../public/models/rework/sunset-ridge.glb", import.meta.url),
@@ -49,13 +52,42 @@ const NATURE_SIMPLIFY_ABOVE = 6_000;
 const NATURE_TARGET_TRIANGLES = 3_000;
 const NATURE_MAX_ERROR = 0.05;
 
-const CAR_SIMPLIFY_ABOVE = 30_000;
-const CAR_TARGET_TRIANGLES = 18_000;
-const CAR_BODY_MAX_ERROR = 0.025;
-const CAR_INTERIOR_MAX_ERROR = 0.08;
-const CAR_WHEEL_MAX_ERROR = 0.06;
-const CAR_TIRE_MAX_ERROR = 0.004;
+// Well above the simplified cars, so a second run leaves them alone.
+const CAR_SIMPLIFY_ABOVE = 50_000;
+// How far a surface may move, in metres. meshoptimizer's own error is a share of each mesh's
+// size, which let a 4.6 m body move 11 cm: panels crumpled and grille meshes vanished.
+const CAR_BODY_MAX_ERROR = 0.005;
+const CAR_TRIM_MAX_ERROR = 0.02;
+const CAR_INTERIOR_MAX_ERROR = 0.03;
+// Behind opaque windows: only a Pacer's translucent car shows it.
+const CAR_INTERIOR = /Interior|Seat|Pedals|Floormat/;
+const CAR_WHEEL_MAX_ERROR = 0.02;
+const CAR_TIRE_MAX_ERROR = 0.008;
+// Metres of error a fully turned normal counts as on the coachwork, so highlights keep their shape.
+const CAR_BODY_NORMAL_WEIGHT = 0.05;
 const CAR_MIN_PRIMITIVE_TRIANGLES = 100;
+// Cameras stay near or above the road.
+const CAR_VIEW_ELEVATIONS = [-10, 0, 10, 25, 50, 75];
+// The Hyper's shell is empty behind its grilles, ducts and tail, so the road shows straight
+// through the car. These dark boxes inside it, clear of the steered wheels, block the view.
+const CAR_CORES = new Map([
+  [
+    "car:race-future",
+    {
+      material: "race-future Interior_Black",
+      boxes: [
+        { min: [-3.4, 0.1, -1.68], max: [-2.3, 0.54, 1.5] },
+        { min: [-3.6, 0.5, -1.2], max: [-2.1, 0.78, -1] },
+        { min: [-3.55, 0.12, -1.25], max: [-2.15, 0.5, 0.6] },
+        { min: [-3.72, 0.12, 1.62], max: [-1.98, 0.44, 1.7] },
+        { min: [-3.6, 0.09, 1.6], max: [-2.1, 0.12, 1.78] },
+        { min: [-3.25, 0.09, 1.78], max: [-2.45, 0.12, 2] },
+      ],
+    },
+  ],
+]);
+// Fewer pixels than this over all views is a glancing edge, not a visible back.
+const SECOND_SIDE_MIN_PIXELS = 8;
 
 const PREVIEW_SIMPLIFY_ABOVE = 15_000;
 const PREVIEW_TARGET_TRIANGLES = 10_000;
@@ -242,55 +274,173 @@ function simplifyFlatShaded(primitive, ratio, error = NATURE_MAX_ERROR) {
   weldPrimitive(primitive);
 }
 
-function simplifySmoothByPosition(primitive, ratio, error) {
-  if (
-    primitive.getMode() !== Primitive.Mode.TRIANGLES ||
-    primitive.listSemantics().sort().join() !== "NORMAL,POSITION" ||
-    primitive.listTargets().length > 0
-  ) {
-    return;
-  }
-  primitive.setAttribute("NORMAL", null);
+function simplifyCarSurface(primitive, error, normalWeight, flags = []) {
   weldPrimitive(primitive);
-  simplifyPrimitive(primitive, {
-    simplifier: MeshoptSimplifier,
-    ratio,
+  const vectors = (semantic) => {
+    const accessor = primitive.getAttribute(semantic);
+    const values = new Float32Array(accessor.getCount() * 3);
+    for (let i = 0; i < accessor.getCount(); i++)
+      values.set(accessor.getElement(i, []).slice(0, 3), i * 3);
+    return values;
+  };
+  const [indices] = MeshoptSimplifier.simplifyWithAttributes(
+    new Uint32Array(primitive.getIndices().getArray()),
+    vectors("POSITION"),
+    3,
+    vectors("NORMAL"),
+    3,
+    [normalWeight, normalWeight, normalWeight],
+    null,
+    0,
     error,
-    lockBorder: false,
+    ["ErrorAbsolute", ...flags],
+  );
+  primitive.setIndices(document.createAccessor().setType("SCALAR").setArray(indices));
+  compactPrimitive(primitive);
+}
+
+/** Adds the car's CAR_CORES boxes as one mesh, in the car's own space. */
+function addCore(car, { material, boxes }) {
+  const positions = [];
+  const normals = [];
+  const indices = [];
+  for (const { min, max } of boxes) {
+    for (const axis of [0, 1, 2]) {
+      for (const sign of [-1, 1]) {
+        const [u, v] =
+          sign > 0 ? [(axis + 1) % 3, (axis + 2) % 3] : [(axis + 2) % 3, (axis + 1) % 3];
+        const first = positions.length / 3;
+        for (const [atU, atV] of [
+          [min, min],
+          [max, min],
+          [max, max],
+          [min, max],
+        ]) {
+          const corner = [];
+          corner[axis] = (sign > 0 ? max : min)[axis];
+          corner[u] = atU[u];
+          corner[v] = atV[v];
+          positions.push(...corner);
+          normals.push(...[0, 1, 2].map((i) => (i === axis ? sign : 0)));
+        }
+        indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+      }
+    }
+  }
+  const vectors = (values) =>
+    document.createAccessor().setType("VEC3").setArray(new Float32Array(values));
+  const primitive = document
+    .createPrimitive()
+    .setMaterial(root.listMaterials().find((candidate) => candidate.getName() === material))
+    .setAttribute("POSITION", vectors(positions))
+    .setAttribute("NORMAL", vectors(normals))
+    .setIndices(document.createAccessor().setType("SCALAR").setArray(new Uint16Array(indices)));
+  const name = `${car.getName().replace(":", "_")}_Core`;
+  const mesh = document.createMesh(name).addPrimitive(primitive);
+  // The game keeps it out of translucent Pacers, which would show it as a box.
+  const node = document.createNode(name).setMesh(mesh).setExtras({ car_core: true });
+  car.addChild(node);
+  return { node, mesh };
+}
+
+/**
+ * Turns panels to face whoever can see them. Mirrored panels of a car can come out of
+ * Blender inside-out (winding and normals alike), and single sheets such as spoilers and
+ * grilles show both sides. Both look right only while two-sided, so backface culling opens
+ * holes in the car. Flips each connected panel that mostly shows its back, then gives the
+ * triangles whose back is still visible a second, reversed face.
+ */
+function faceOutwards(surfaces) {
+  const panels = surfaces.map(({ node, primitive }) => {
+    const indices = primitive.getIndices().getArray();
+    const position = primitive.getAttribute("POSITION");
+    const matrix = node.getWorldMatrix();
+    const corners = new Float32Array(indices.length * 3);
+    for (let corner = 0; corner < indices.length; corner++) {
+      const [x, y, z] = position.getElement(indices[corner], []);
+      for (let axis = 0; axis < 3; axis++)
+        corners[corner * 3 + axis] =
+          matrix[axis] * x + matrix[4 + axis] * y + matrix[8 + axis] * z + matrix[12 + axis];
+    }
+    return { primitive, corners };
   });
-  const indices = primitive.getIndices().getArray();
-  const positions = primitive.getAttribute("POSITION").getArray();
-  const normals = new Float32Array(positions.length);
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i] * 3;
-    const b = indices[i + 1] * 3;
-    const c = indices[i + 2] * 3;
-    const ux = positions[b] - positions[a];
-    const uy = positions[b + 1] - positions[a + 1];
-    const uz = positions[b + 2] - positions[a + 2];
-    const vx = positions[c] - positions[a];
-    const vy = positions[c + 1] - positions[a + 1];
-    const vz = positions[c + 2] - positions[a + 2];
-    const nx = uy * vz - uz * vy;
-    const ny = uz * vx - ux * vz;
-    const nz = ux * vy - uy * vx;
-    for (const v of [a, b, c]) {
-      normals[v] += nx;
-      normals[v + 1] += ny;
-      normals[v + 2] += nz;
-    }
+  const all = new Float32Array(panels.reduce((sum, { corners }) => sum + corners.length, 0));
+  let offset = 0;
+  for (const { corners } of panels) {
+    all.set(corners, offset);
+    offset += corners.length;
   }
-  for (let i = 0; i < normals.length; i += 3) {
-    const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
-    if (len > 0) {
-      normals[i] /= len;
-      normals[i + 1] /= len;
-      normals[i + 2] /= len;
-    } else {
-      normals[i + 1] = 1;
+  const { front, back } = visibleSides(all, CAR_VIEW_ELEVATIONS);
+  const total = { flipped: 0, doubled: 0 };
+  let first = 0;
+  for (const { primitive, corners } of panels) {
+    const indices = primitive.getIndices().getArray();
+    const kept = [];
+    const reversed = [];
+    for (const panel of connectedPanels(corners)) {
+      const pixels = (side) => panel.reduce((sum, triangle) => sum + side[first + triangle], 0);
+      const flip = pixels(back) > pixels(front);
+      for (const triangle of panel) {
+        const face = indices.slice(triangle * 3, triangle * 3 + 3);
+        const bothSides = (flip ? front : back)[first + triangle] >= SECOND_SIDE_MIN_PIXELS;
+        if (!flip || bothSides) kept.push(...face);
+        if (flip || bothSides) reversed.push(...face.toReversed());
+        if (bothSides) total.doubled++;
+        else if (flip) total.flipped++;
+      }
     }
+    if (reversed.length > 0) setFaces(primitive, kept, reversed);
+    first += indices.length / 3;
   }
-  primitive.setAttribute("NORMAL", document.createAccessor().setType("VEC3").setArray(normals));
+  return total;
+}
+
+/** Groups triangles joined along an edge with matching winding, by position. */
+function connectedPanels(corners) {
+  const triangles = corners.length / 9;
+  const parent = Array.from({ length: triangles }, (_, triangle) => triangle);
+  const find = (triangle) => {
+    while (parent[triangle] !== triangle) triangle = parent[triangle] = parent[parent[triangle]];
+    return triangle;
+  };
+  const edges = new Map();
+  const key = (corner) => corners.subarray(corner * 3, corner * 3 + 3).join();
+  const eachEdge = (visit) => {
+    for (let triangle = 0; triangle < triangles; triangle++) {
+      const points = [0, 1, 2].map((corner) => key(triangle * 3 + corner));
+      points.forEach((point, corner) => visit(point, points[(corner + 1) % 3], triangle));
+    }
+  };
+  eachEdge((from, to, triangle) => edges.set(`${from}|${to}`, triangle));
+  eachEdge((from, to, triangle) => {
+    const neighbour = edges.get(`${to}|${from}`);
+    if (neighbour !== undefined) parent[find(triangle)] = find(neighbour);
+  });
+  return Map.groupBy(parent.keys(), find).values();
+}
+
+/** Draws `kept` as authored and `reversed` from copied vertices whose normals point back. */
+function setFaces(primitive, kept, reversed) {
+  const count = primitive.getAttribute("POSITION").getCount();
+  for (const semantic of primitive.listSemantics()) {
+    const source = primitive.getAttribute(semantic);
+    const values = source.getArray();
+    const copy = semantic === "NORMAL" ? values.map((value) => -value) : values;
+    const array = new values.constructor(values.length * 2);
+    array.set(values);
+    array.set(copy, values.length);
+    primitive.setAttribute(
+      semantic,
+      document
+        .createAccessor()
+        .setType(source.getType())
+        .setNormalized(source.getNormalized())
+        .setArray(array),
+    );
+  }
+  const indices = new Uint32Array([...kept, ...reversed.map((index) => index + count)]);
+  primitive.setIndices(document.createAccessor().setType("SCALAR").setArray(indices));
+  compactPrimitive(primitive);
 }
 
 function simplifySmooth(primitive, ratio, error, lockBorder = true) {
@@ -337,8 +487,8 @@ for (const model of root.listNodes()) {
   );
 }
 
-// 2. High-poly cars (e.g. car:race, car:race-future): simplify heavy sub-meshes while keeping
-//    Warm_headlights untouched and preserving bodywork silhouettes & wheel contact bounds.
+// 2. High-poly cars (car:race, car:race-future): simplify within a visible tolerance, keeping
+//    Warm_headlights untouched, then turn every opaque panel towards the cameras.
 for (const model of root.listNodes()) {
   if (!model.getName().startsWith("car:")) continue;
   const entries = [];
@@ -359,40 +509,51 @@ for (const model of root.listNodes()) {
   });
   const triangles = entries.reduce((sum, entry) => sum + triangleCount(entry.mesh), 0);
   if (triangles <= CAR_SIMPLIFY_ABOVE) continue;
-  let fixedTriangles = 0;
-  for (const { mesh, isHeadlight } of entries) {
-    for (const primitive of mesh.listPrimitives()) {
-      const count = primitiveTriangles(primitive);
-      if (isHeadlight || count <= CAR_MIN_PRIMITIVE_TRIANGLES) fixedTriangles += count;
-    }
-  }
-  const reducible = Math.max(1, triangles - fixedTriangles);
-  const ratio = Math.min(1, Math.max(0.12, (CAR_TARGET_TRIANGLES - fixedTriangles) / reducible));
-  for (const { node, mesh, isHeadlight, isWheel, isBodywork } of entries) {
-    if (isHeadlight || simplifiedMeshes.has(mesh)) continue;
-    simplifiedMeshes.add(mesh);
-    const isTire = isWheel && /tire/i.test(node.getName());
+  for (const { mesh, isHeadlight, isWheel, isBodywork } of entries) {
+    if (isHeadlight) continue;
+    const isTire =
+      isWheel && mesh.listPrimitives().some((p) => /tire/i.test(p.getMaterial().getName()));
+    const isInterior = mesh
+      .listPrimitives()
+      .every((p) => CAR_INTERIOR.test(p.getMaterial().getName()));
     const error = isTire
       ? CAR_TIRE_MAX_ERROR
       : isWheel
         ? CAR_WHEEL_MAX_ERROR
         : isBodywork
           ? CAR_BODY_MAX_ERROR
-          : CAR_INTERIOR_MAX_ERROR;
+          : isInterior
+            ? CAR_INTERIOR_MAX_ERROR
+            : CAR_TRIM_MAX_ERROR;
     for (const primitive of mesh.listPrimitives()) {
-      const beforeTris = primitiveTriangles(primitive);
-      if (beforeTris <= CAR_MIN_PRIMITIVE_TRIANGLES) continue;
-      if (!isBodywork && !isTire && primitive.listSemantics().sort().join() === "NORMAL,POSITION") {
-        simplifySmoothByPosition(primitive, ratio, error);
-      } else {
-        simplifySmooth(primitive, ratio, error, isTire);
-      }
+      if (primitiveTriangles(primitive) > CAR_MIN_PRIMITIVE_TRIANGLES)
+        // Wheels blur and interiors hide: collapsing their creases too halves their triangles.
+        simplifyCarSurface(
+          primitive,
+          error,
+          isBodywork ? CAR_BODY_NORMAL_WEIGHT : 0,
+          isWheel || isInterior ? ["Permissive"] : [],
+        );
     }
   }
-  const after = entries.reduce((sum, entry) => sum + triangleCount(entry.mesh), 0);
+  const core = CAR_CORES.get(model.getName());
+  if (core) entries.push(addCore(model, core));
+  const simplified = entries.reduce((sum, entry) => sum + triangleCount(entry.mesh), 0);
+  // Wheels are solid, and turn and steer, so the body may not count on them for cover.
+  const { flipped, doubled } = faceOutwards(
+    entries
+      .filter((entry) => !entry.isWheel)
+      .flatMap(({ node, mesh }) =>
+        mesh
+          .listPrimitives()
+          .filter((primitive) => primitive.getMaterial()?.getAlphaMode() === "OPAQUE")
+          .map((primitive) => ({ node, primitive })),
+      ),
+  );
   console.log(
     `simplify: ${model.getName()} ${triangles.toLocaleString("en")} -> ` +
-      `${after.toLocaleString("en")} triangles.`,
+      `${simplified.toLocaleString("en")} triangles, then turned ${flipped} outwards and ` +
+      `gave ${doubled} a second side.`,
   );
 }
 

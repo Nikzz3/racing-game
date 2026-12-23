@@ -10,7 +10,7 @@ vi.mock("./car", async (importOriginal) => {
 });
 
 import { createCarMesh, resolveVariant } from "./car";
-import { disposePacerMesh, pacerPoseAt, pacerDelta, PacerOverlay } from "./pacer";
+import { createPacerMesh, disposePacerMesh, pacerPoseAt, pacerDelta, PacerOverlay } from "./pacer";
 
 const frames: ReplayFrame[] = [
   [0, 0, 0, 0, 0],
@@ -272,6 +272,16 @@ describe("PacerOverlay Variant", () => {
     expect(disposeGhost).not.toHaveBeenCalled();
     expect(disposeBadge).toHaveBeenCalledOnce();
     secondOverlay.dispose();
+  });
+
+  it("hides the core that makes a hollow car solid", () => {
+    vi.mocked(createCarMesh).mockImplementation(() => {
+      const core = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial());
+      core.userData.car_core = true;
+      return new THREE.Group().add(core, new THREE.Mesh());
+    });
+    const car = createPacerMesh(DRIVER, "race-future", "REPLAY");
+    expect(car.children.slice(0, 2).map((part) => part.visible)).toEqual([false, true]);
   });
 
   it("re-arming with the unchanged Variant does not rebuild the mesh", () => {
