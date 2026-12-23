@@ -169,11 +169,14 @@ cmd_all() {
       [[ $(basename "$file") == lib.mjs ]] || journeys+=("$(basename "$file" .mjs)")
     done
   fi
-  ((${#journeys[@]} <= 10)) || { echo "verify: at most 10 journeys (slots 0-9)" >&2; exit 2; }
   rm -rf "$out"; mkdir -p "$out"
-  local slot=0 code=0
-  for journey in "${journeys[@]}"; do echo "$slot $journey"; slot=$((slot + 1)); done |
-    xargs -P "${VERIFY_PARALLEL:-5}" -L 1 "$0" _one || code=$?
+  local start slot code=0
+  # Ten slots, so ten journeys at a time: the next batch reuses them once all are down.
+  for ((start = 0; start < ${#journeys[@]}; start += 10)); do
+    slot=0
+    for journey in "${journeys[@]:start:10}"; do echo "$slot $journey"; slot=$((slot + 1)); done |
+      xargs -P "${VERIFY_PARALLEL:-5}" -L 1 "$0" _one || code=$?
+  done
   echo "verify: journey output in $out/<journey>.log, evidence in $EVIDENCE_ROOT"
   return "$code"
 }
