@@ -37,6 +37,29 @@ async function validateTexture(
   return new THREE.Texture();
 }
 
+function wheelMeshes(car: THREE.Object3D): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = [];
+  car.traverse((node) => {
+    if (!node.name.startsWith("wheel_") || node instanceof THREE.Mesh) return;
+    node.traverse((part) => {
+      if (part instanceof THREE.Mesh) meshes.push(part);
+    });
+  });
+  return meshes;
+}
+
+/** Names of the color-textured materials on a car's wheels, one per mesh drawn. */
+function wheelTextures(car: THREE.Object3D): string[] {
+  return wheelMeshes(car)
+    .map((mesh) => mesh.material as THREE.MeshStandardMaterial)
+    .filter((material) => material.map)
+    .map((material) => material.name)
+    .sort();
+}
+
+/** Each car's `wheelTextures` as authored in the GLB, read before registration merges them. */
+const authoredWheelTextures = new Map<string, string[]>();
+
 beforeAll(async () => {
   const bytes = await readFile(
     new URL("../../public/models/rework/sunset-ridge.glb", import.meta.url),
@@ -52,6 +75,10 @@ beforeAll(async () => {
       loadTexture: (index: number) => validateTexture(parser, index),
     }));
   const { scene } = await loader.parseAsync(buffer, "");
+  scene.traverse((node) => {
+    const name: string = node.userData.name ?? node.name;
+    if (name.startsWith("car:")) authoredWheelTextures.set(name, wheelTextures(node));
+  });
   registerLibrary(scene);
   // Tracks drawn after the split ship as their own file, loaded the way preloadModels does.
   for (const track of TRACKS) {
@@ -136,7 +163,7 @@ describe("Blender asset integration", () => {
     }
   });
 
-  it("batches race-future's opaque body surfaces and collapses multi-part wheels to 4 draws", () => {
+  it("batches race-future's opaque body surfaces and collapses its multi-part wheels to 4 draws", () => {
     const surfaces: THREE.Material[] = [];
     const visit = (node: THREE.Object3D): void => {
       if (node.name.startsWith("wheel_")) return;
@@ -148,19 +175,20 @@ describe("Blender asset integration", () => {
     // One of them is the core that makes the hollow shell solid.
     expect(surfaces.length).toBeLessThanOrEqual(14);
 
-    for (const variant of ["race", "race-future"] as const) {
-      let wheelDraws = 0;
-      getModel(`car:${variant}`)!.traverse((node) => {
-        if (!node.name.startsWith("wheel_") || node instanceof THREE.Mesh) return;
-        let meshes = 0;
-        node.traverse((part) => {
-          if (part instanceof THREE.Mesh) meshes++;
-        });
-        expect(meshes, `${variant} ${node.name} should merge into one draw`).toBe(1);
-        wheelDraws += meshes;
-      });
-      expect(wheelDraws).toBe(4);
+    expect(wheelMeshes(getModel("car:race-future")!)).toHaveLength(4);
+  });
+
+  // Merging a wheel's parts must not drop the texture that paints its tire and rim.
+  it.each(CAR_VARIANTS)("draws the %s wheels with every color texture its file gives them", (v) => {
+    const car = createCarMesh("wheel-test", undefined, v);
+    expect(wheelTextures(car)).toEqual(authoredWheelTextures.get(`car:${v}`));
+    const drawn = wheelMeshes(car);
+    for (const mesh of drawn) {
+      const { map } = mesh.material as THREE.MeshStandardMaterial;
+      if (map) expect(mesh.geometry.getAttribute("uv"), mesh.name).toBeDefined();
     }
+    // At most two textured surfaces and one merged mesh per wheel.
+    expect(drawn.length).toBeLessThanOrEqual(12);
   });
 
   it.each([

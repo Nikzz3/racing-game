@@ -291,18 +291,9 @@ function sharedWheelMaterial(side: THREE.Side): THREE.MeshStandardMaterial {
   return material;
 }
 
-const WHEEL_TIRE_COLOR = new THREE.Color(0x1c1c1c);
-const WHEEL_DISC_COLOR = new THREE.Color(0x7a7e82);
-
-function wheelPartColor(material: THREE.MeshStandardMaterial): THREE.Color {
-  if (!material.map) return material.color;
-  if (/tire/i.test(material.name)) return WHEEL_TIRE_COLOR;
-  if (/disc|brake/i.test(material.name)) return WHEEL_DISC_COLOR;
-  return material.color;
-}
-
-/** Collapses multi-mesh wheels (e.g. race & race-future) into one vertex-colored mesh per
- * `wheel_*` pivot so each car issues at most 4 wheel draws while keeping wheel pivots intact. */
+/** Collapses each wheel's plain-colored parts (e.g. race & race-future) into one vertex-colored
+ * mesh per `wheel_*` pivot, keeping wheel pivots intact. Parts painted by a color texture (police
+ * tires and rims, race sidewalls and discs) keep their own material: vertex colors cannot carry it. */
 function mergeCarWheels(car: THREE.Group): void {
   const wheels: THREE.Object3D[] = [];
   car.traverse((node) => {
@@ -313,7 +304,7 @@ function mergeCarWheels(car: THREE.Group): void {
   for (const wheel of wheels) {
     const parts: BatchableMesh[] = [];
     wheel.traverseVisible((part) => {
-      if (isBatchable(part)) parts.push(part);
+      if (isBatchable(part) && !part.material.map) parts.push(part);
     });
     if (parts.length < 2) continue;
     inverseWheel.copy(wheel.matrixWorld).invert();
@@ -327,11 +318,7 @@ function mergeCarWheels(car: THREE.Group): void {
       ensureIndexed(geometry);
       localMatrix.multiplyMatrices(inverseWheel, part.matrixWorld);
       geometry.applyMatrix4(localMatrix);
-      bakeVertexColor(
-        geometry,
-        wheelPartColor(part.material),
-        !part.material.map && part.material.vertexColors,
-      );
+      bakeVertexColor(geometry, part.material.color, part.material.vertexColors);
       return geometry;
     });
     const geometry = mergeGeometries(geometries);
