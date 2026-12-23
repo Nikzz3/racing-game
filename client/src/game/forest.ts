@@ -10,12 +10,12 @@ const FOREST_CELLS = 4;
 const BOUGH_REACH: Record<QualityTier, number> = { high: 105, medium: 45, low: 0 };
 /** Within this distance (m) a fir grows its full number of boughs. */
 const FULL_BOUGHS = 42;
-const TEXTURE_WIDTH = 256;
 const TEXTURE_HEIGHT = 256;
 
-/** Left half: a whole fir, for the two crossed planes. Right half: one bough seen from above. */
-function firTexture(): THREE.DataTexture {
-  const pixels = new Uint8Array(TEXTURE_WIDTH * TEXTURE_HEIGHT * 4).fill(155);
+/** A whole fir, for the two crossed planes; `boughs` adds one bough seen from above beside it. */
+function firTexture(boughs: boolean): THREE.DataTexture {
+  const columns = boughs ? 256 : 128;
+  const pixels = new Uint8Array(columns * TEXTURE_HEIGHT * 4).fill(155);
   for (let i = 3; i < pixels.length; i += 4) pixels[i] = 0;
   const random = THREE.MathUtils.seededRandom;
   random(617);
@@ -24,7 +24,7 @@ function firTexture(): THREE.DataTexture {
     for (let i = Math.floor(x - r); i <= x + r; i++)
       for (let j = Math.floor(y - r); j <= y + r; j++) {
         if (i < 0 || i >= 128 || j < 0 || j >= 256) continue;
-        const p = (j * TEXTURE_WIDTH + left + i) * 4;
+        const p = (j * columns + left + i) * 4;
         pixels[p] = pixels[p + 1] = pixels[p + 2] = Math.min(255, light);
         pixels[p + 3] = 255;
       }
@@ -50,8 +50,8 @@ function firTexture(): THREE.DataTexture {
     }
   }
   left = 128;
-  for (let y = 0; y < 246; y++) brush(64, y, 1.7 - y / 200, 62);
-  for (let y = 10; y < 244; y += 8.5) {
+  for (let y = 0; boughs && y < 246; y++) brush(64, y, 1.7 - y / 200, 62);
+  for (let y = 10; boughs && y < 244; y += 8.5) {
     const reach = 58 * Math.sin(Math.PI * Math.min(1, 0.2 + (0.8 * y) / 255)) ** 0.75;
     for (const side of [-1, 1]) {
       const from = y + random() * 4;
@@ -71,7 +71,7 @@ function firTexture(): THREE.DataTexture {
       }
     }
   }
-  const texture = new THREE.DataTexture(pixels, TEXTURE_WIDTH, TEXTURE_HEIGHT);
+  const texture = new THREE.DataTexture(pixels, columns, TEXTURE_HEIGHT);
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
@@ -79,9 +79,11 @@ function firTexture(): THREE.DataTexture {
   return texture;
 }
 
-let needles: THREE.DataTexture | undefined;
+const needleMaps = new Map<boolean, THREE.DataTexture>();
 
 class ForestCell {
+  /** `span` is the share of the texture's width one card covers. */
+  constructor(private readonly span: number) {}
   private readonly positions: number[] = [];
   private readonly normals: number[] = [];
   private readonly uvs: number[] = [];
@@ -94,7 +96,7 @@ class ForestCell {
     corners.forEach((corner, i) => {
       this.positions.push(...corner);
       this.normals.push(...normals[i]);
-      this.uvs.push(u + (i % 2) * 0.5, i >> 1);
+      this.uvs.push(u + (i % 2) * this.span, i >> 1);
       const shade = shades[i];
       this.colors.push(color.r * shade, color.g * shade, color.b * shade);
     });
@@ -270,7 +272,7 @@ export function treeline(
       const cellKey = cellZ * FOREST_CELLS + cellX;
       let cell = cells.get(cellKey);
       if (!cell) {
-        cell = new ForestCell();
+        cell = new ForestCell(lit ? 0.5 : 1);
         cells.set(cellKey, cell);
       }
       const fir = { x, y, z, height, width, turn: t, color };
@@ -285,7 +287,8 @@ export function treeline(
       terrain.darken(col, row);
     }
   }
-  needles ??= firTexture();
+  const needles = needleMaps.get(lit) ?? firTexture(lit);
+  needleMaps.set(lit, needles);
   const material = lit
     ? litNeedles(needles)
     : new THREE.MeshBasicMaterial({

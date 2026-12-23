@@ -152,6 +152,7 @@ export function circuitSun(
     near: 1,
     far: size.z + 20,
   });
+  light.shadow.camera.updateProjectionMatrix();
   // A low sun sees the ground edge-on, so the map is much wider than it is tall.
   const height = THREE.MathUtils.clamp((width * size.y * 1.4) / size.x, width / 8, width);
   light.shadow.mapSize.set(width, 2 ** Math.round(Math.log2(height)));

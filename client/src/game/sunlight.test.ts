@@ -35,7 +35,6 @@ describe("circuitSun", () => {
     const light = circuitSun(offset, bounds, 4096);
     light.updateMatrixWorld();
     light.target.updateMatrixWorld();
-    light.shadow.camera.updateProjectionMatrix();
     light.shadow.updateMatrices(light);
     const corner = new THREE.Vector3();
     for (const x of [bounds.min.x, bounds.max.x])

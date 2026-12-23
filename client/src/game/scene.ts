@@ -32,6 +32,8 @@ interface BakedLight {
   /** The start line, where the probe stands. */
   start: TrackSample;
   done: boolean;
+  /** Bakes again after the GPU lost it all: nothing on the CPU remembers a drawn texture. */
+  handleEvent(): void;
 }
 
 /** How a Scene Preset colours and lights the world. */
@@ -172,7 +174,12 @@ export function createScene(
       circuit,
       start: samples[0],
       done: false,
+      handleEvent() {
+        this.done = false;
+        circuit.shadow.needsUpdate = true;
+      },
     };
+    renderer.domElement.addEventListener("webglcontextrestored", baked);
     scene.environment = baked.probe.texture;
     scene.environmentIntensity = skylight;
   }
@@ -372,8 +379,11 @@ export function disposeWorld({ scene, renderer, sun, pipeline, baked }: SceneBun
   });
   scene.environment = null;
   sun.shadow.dispose();
-  baked?.circuit.shadow.dispose();
-  baked?.probe.dispose();
+  if (baked) {
+    renderer.domElement.removeEventListener("webglcontextrestored", baked);
+    baked.circuit.shadow.dispose();
+    baked.probe.dispose();
+  }
   pipeline?.release();
   renderer.renderLists.dispose();
   // Free the full-screen drawing buffer until the next race sizes it again.
