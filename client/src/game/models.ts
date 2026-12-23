@@ -468,6 +468,18 @@ function reportLoad(progress: ModelLoadProgress): void {
   for (const observer of loadObservers) observer(progress);
 }
 
+/** Low skips the download; there, and if it fails, the Lobby lights its cars with a synthetic studio. */
+async function loadWorkshopLight(): Promise<void> {
+  if (renderQuality().tier === "low") return;
+  try {
+    const texture = await new HDRLoader().loadAsync(WORKSHOP_URL);
+    texture.mapping = THREE.EquirectangularReflectionMapping;
+    workshop = texture;
+  } catch (error) {
+    console.warn("Workshop lighting could not load", error);
+  }
+}
+
 export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void): Promise<void> {
   if (onProgress) {
     onProgress(loadProgress);
@@ -483,14 +495,7 @@ export function preloadModels(onProgress?: (progress: ModelLoadProgress) => void
   );
   // Start downloading standalone track files in parallel with the main asset library;
   // they are registered only after registerLibrary(scene) so material sharing stays intact.
-  // The Lobby falls back to a synthetic studio without it, so it may fail quietly.
-  const lighting = new HDRLoader().loadAsync(WORKSHOP_URL).then(
-    (texture) => {
-      texture.mapping = THREE.EquirectangularReflectionMapping;
-      workshop = texture;
-    },
-    (error: unknown) => console.warn("Workshop lighting could not load", error),
-  );
+  const lighting = loadWorkshopLight();
   const trackLoader = createAssetLoader();
   const prefetchedTracks = new Map(
     TRACKS.filter((track) => !LIBRARY_TRACKS.has(track.id)).map((track) => {

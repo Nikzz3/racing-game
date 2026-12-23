@@ -36,7 +36,7 @@ drawing (the intro, the garage) must draw those first.
   light) holds everything that stands still and is drawn once per world.
 - The outdoor light probe is a photograph of the game's own sky, hills and firs, taken when a
   world opens. A stock outdoor HDRI would show another sun and other mountains in the paint.
-- The garage, the track table and the thumbnails use a photographed workshop:
+- Above the low tier the garage, the track table and the thumbnails use a photographed workshop:
   `client/public/lighting/workshop.hdr`, Poly Haven's
   [Autoshop 01](https://polyhaven.com/a/autoshop_01) by Oliksiy Yakovlyev, CC0, reduced from
   1K to 512 × 256 with `client/scripts/shrink-hdr.mjs`.
