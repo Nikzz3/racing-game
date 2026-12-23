@@ -4,6 +4,7 @@ import {
   MEDAL_LABELS,
   medalFor,
   nextMedal,
+  trackBounds,
   trackPath,
   type Medal,
   type MedalTimes,
@@ -73,6 +74,29 @@ const DIAL_TICKS = Array.from(
 /** A speaker that loses its sound waves for a cross while muted (CSS swaps them on aria-pressed). */
 const MUTE_BUTTON = `<button class="hud-mute" aria-pressed="false" aria-label="Mute" title="Mute (M)"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h2.5L8 3v10L4.5 10H2z" fill="currentColor"/><path class="hud-mute-waves" d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9"/><path class="hud-mute-cross" d="M10.5 6l4 4M14.5 6l-4 4"/></svg></button>`;
 
+/**
+ * The circuit map's panel in map units (`--map-unit` in style.css), and the margin that keeps
+ * the line's shadow and a marker running wide inside it.
+ */
+const MAP_WIDTH = 530;
+const MAP_HEIGHT = 500;
+const MAP_MARGIN = 35;
+
+/** The circuit map: the whole Track, centred and as large as the panel allows. */
+function circuitMap(track: Track): string {
+  const { minX, maxX, minZ, maxZ } = trackBounds(track);
+  const metresPerUnit = Math.max(
+    (maxX - minX) / (MAP_WIDTH - 2 * MAP_MARGIN),
+    (maxZ - minZ) / (MAP_HEIGHT - 2 * MAP_MARGIN),
+  );
+  const width = MAP_WIDTH * metresPerUnit;
+  const height = MAP_HEIGHT * metresPerUnit;
+  const left = (minX + maxX - width) / 2;
+  const top = (minZ + maxZ - height) / 2;
+  const path = trackPath(track, 12 * metresPerUnit);
+  return `<div class="hud-map"><div class="hud-map-plot" style="--map-left:${left};--map-top:${top};--map-metres-per-unit:${metresPerUnit}"><svg viewBox="${left} ${top} ${width} ${height}" aria-label="Circuit map"><path class="hud-map-shadow" d="${path}"/><path d="${path}"/></svg><div class="hud-map-remotes"></div><i class="hud-map-dot hud-map-driver"></i></div><span>${escapeHtml(track.name.replace(" Circuit", ""))}</span></div>`;
+}
+
 /** A cached circuit-map marker and its last written whole-unit coordinates. */
 interface MapDot {
   el: HTMLElement;
@@ -81,8 +105,8 @@ interface MapDot {
 }
 
 /**
- * Places a circuit-map marker, in whole circuit units (a third of a pixel on the
- * full-size map). Comparing cached integer coordinates avoids style lookups and
+ * Places a circuit-map marker, in whole metres (at most about a third of a pixel
+ * on the full-size map). Comparing cached integer coordinates avoids style lookups and
  * writes entirely whenever the rounded position has not changed.
  */
 function placeMapDot(dot: MapDot, x: number, z: number): void {
@@ -190,7 +214,7 @@ export class Hud {
     <div class="hud-panel hud-standings"><h3>BEST LAPS</h3><table><tbody></tbody></table></div>
     <div class="hud-panel race-standings" hidden><h3>RACE</h3><table><tbody></tbody></table></div>
     <div class="hud-panel hud-speed"><svg class="speed-dial speed-dial-bg" viewBox="0 0 200 200" aria-hidden="true"><g class="speed-dial-ticks">${DIAL_TICKS}</g><path class="speed-dial-track" d="${DIAL_ARC}"/></svg><svg class="speed-dial speed-dial-fg" viewBox="0 0 200 200" aria-hidden="true"><path class="speed-dial-fill" d="${DIAL_ARC}" pathLength="100"/></svg><span class="speed-value">0</span><span class="speed-unit">KM/H</span></div>
-    ${track ? `<div class="hud-map"><div class="hud-map-plot"><svg viewBox="-265 -250 530 500" aria-label="Circuit map"><path class="hud-map-shadow" d="${trackPath(track)}"/><path d="${trackPath(track)}"/></svg><div class="hud-map-remotes"></div><i class="hud-map-dot hud-map-driver"></i></div><span>${escapeHtml(track.name.replace(" Circuit", ""))}</span></div>` : ""}
+    ${track ? circuitMap(track) : ""}
     <div class="hud-actions"><button class="hud-leave">Leave race</button>${onRespawn ? '<button class="hud-respawn">Respawn</button>' : ""}<button class="hud-start-race">Start race</button><button class="hud-start-knockout">Start knockout</button>${onToggleMute ? MUTE_BUTTON : ""}</div>
     <div class="offtrack-warn">OFF TRACK</div><div class="cp-miss-warn">CHECKPOINT MISSED<span>${penaltyText(CHECKPOINT_PENALTY_MS)}</span></div>
     <div class="race-countdown"></div>

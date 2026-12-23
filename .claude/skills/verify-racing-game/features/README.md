@@ -53,4 +53,5 @@ Keep implementation details out of the map. Name only player paths, stable handl
 - [Races](./races.md) covers calling a Race or Knockout, the countdown, the Grid, live positions, results, and Spectators. Journey: `races`.
 - [Daily Challenge](./daily-challenge.md) covers the Daily banner, Race the Daily, the Daily Room, sharing, and the Daily Board. Journey: `daily-challenge`.
 - [Controls and sound](./controls-and-sound.md) covers keyboard, touch and gamepad driving, plus mute and volume. Journey: `controls-and-sound`.
+- [Circuit map](./circuit-map.md) covers the HUD map of every Track fitting its panel, with the markers on the line, at desktop and phone size. Journey: `circuit-map`.
 - [Desktop app](./desktop-app.md) covers the Electron build of the same client. Journey: `desktop-app`, or the gap reported there.

@@ -238,17 +238,29 @@ export function minPlausibleLapMs(track: Track, maxSpeedMs: number): number {
   return Math.floor(((MIN_LAP_FRACTION * len) / maxSpeedMs) * 1000);
 }
 
+/** The box around a Track's centerline, for framing its outline. */
+export function trackBounds({ samples }: Track) {
+  const xs = samples.map((s) => s.x);
+  const zs = samples.map((s) => s.z);
+  return {
+    minX: Math.min(...xs),
+    maxX: Math.max(...xs),
+    minZ: Math.min(...zs),
+    maxZ: Math.max(...zs),
+  };
+}
+
 /**
  * A Track's centerline as a closed SVG path (world x → SVG x, world z → SVG y),
- * followed by a short perpendicular start/finish tick at sample 0.
+ * followed by a short perpendicular start/finish tick at sample 0,
+ * reaching `tickLen` metres either side.
  */
-export function trackPath(track: Track): string {
+export function trackPath(track: Track, tickLen = 12): string {
   const { samples } = track;
   const outline = samples
     .map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.z.toFixed(1)}`)
     .join(" ");
   const s0 = samples[0];
-  const tickLen = 12;
   const mx1 = (s0.x - s0.dirZ * tickLen).toFixed(1);
   const mz1 = (s0.z + s0.dirX * tickLen).toFixed(1);
   const mx2 = (s0.x + s0.dirZ * tickLen).toFixed(1);

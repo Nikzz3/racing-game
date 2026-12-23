@@ -13,6 +13,7 @@ import {
   medalFor,
   medalTimes,
   resolveTrack,
+  trackBounds,
   trackPath,
   variantUnlocked,
   type DailyBoard,
@@ -134,11 +135,8 @@ function updateLabel(state: DesktopUpdateState): {
   }
 }
 function outline(track: Track, className: string): string {
-  const xs = track.samples.map((s) => s.x),
-    zs = track.samples.map((s) => s.z);
-  const x = Math.min(...xs) - 20,
-    z = Math.min(...zs) - 20;
-  return `<svg class="${className}" viewBox="${x} ${z} ${Math.max(...xs) + 20 - x} ${Math.max(...zs) + 20 - z}" aria-hidden="true"><path d="${trackPath(track)}" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/></svg>`;
+  const { minX, maxX, minZ, maxZ } = trackBounds(track);
+  return `<svg class="${className}" viewBox="${minX - 20} ${minZ - 20} ${maxX - minX + 40} ${maxZ - minZ + 40}" aria-hidden="true"><path d="${trackPath(track)}" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/></svg>`;
 }
 const ARROWS: Record<string, number> = {
   ArrowLeft: -1,
