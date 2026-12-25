@@ -65,12 +65,10 @@ export async function journey(name, body) {
     console.log(line);
   };
   const headless = process.env.VERIFY_HEADED !== "1";
-  // macOS renders headless WebGL on the GPU through Metal: about 100 fps in a Room against
-  // 18 on SwiftShader (M3 Max), and it leaves the CPU to the other slots. Elsewhere, and with
-  // VERIFY_GL=software, SwiftShader is an explicit choice (docs/agents/e2e-testing.md)
-  // rather than a fallback Chromium may remove.
-  const gpu =
-    (process.env.VERIFY_GL ?? (process.platform === "darwin" ? "gpu" : "software")) === "gpu";
+  // verify.sh picks the GPU where it can: about 100 fps in a Room against 18 on SwiftShader
+  // (M3 Max), and it leaves the CPU to the other slots. SwiftShader is an explicit choice
+  // (docs/agents/e2e-testing.md) rather than a fallback Chromium may remove.
+  const gpu = process.env.VERIFY_GL === "gpu";
   const browser = await chromium.launch({
     headless,
     args: gpu

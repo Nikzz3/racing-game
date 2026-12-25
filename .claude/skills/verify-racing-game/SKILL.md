@@ -24,7 +24,7 @@ Everything lives in `.claude/skills/verify-racing-game/`. Run every command from
 | One journey | `scripts/verify.sh up`, `run <journey>`, `down` | 10 s to 2.5 min                       | What a player sees for one feature, with screenshots                                                                                              |
 | Everything  | `scripts/verify.sh all`                         | ~3 min, every journey on its own slot | The whole map                                                                                                                                     |
 
-Run `smoke` after every server or shared change: it needs no `up` (it starts a server and database of its own and removes them) and nothing renders. Run a journey when the change touches what a player sees, and `all` before a release or after a broad change. `all <journey> <journey>` runs just the ones named, in parallel. `VERIFY_PARALLEL` (default 5) caps how many run at once. Do not raise it far: with all ten at once a starved server has processed a bot's positions in a burst and rejected its lap as implausible (`Implausible lap rejected` in `server.log`, and the bot exits non-zero). Rerun that journey alone before calling it a failure.
+Run `smoke` after every server or shared change: it needs no `up` (it starts a server and database of its own and removes them) and nothing renders. Run a journey when the change touches what a player sees, and `all` before a release or after a broad change. `all <journey> <journey>` runs just the ones named, in parallel. How many run at once follows from this machine's cores and free memory, five at most; `VERIFY_PARALLEL` overrides it. Do not raise it far: with all ten at once a starved server has processed a bot's positions in a burst and rejected its lap as implausible (`Implausible lap rejected` in `server.log`, and the bot exits non-zero). Rerun that journey alone before calling it a failure. A second `all`, from any worktree, waits for the first to finish. An interrupted `all` takes its slots down before it exits, unless it is killed with `SIGKILL`.
 
 ## Isolation model
 
@@ -32,7 +32,7 @@ Run `smoke` after every server or shared change: it needs no `up` (it starts a s
 
 - a game server on `8190 + 10·slot` (`npm run start -w @racing/server`, no hot reload);
 - the **real** client on `5190 + 10·slot` (`vite`, what players get);
-- the **seam** client on `5191 + 10·slot` (`vite` with `VITE_E2E=1`: the same game plus `window.__game` and cheap Lobby rendering, see below);
+- the **seam** client on `5191 + 10·slot` (`vite` with `VITE_E2E=1`: the same game plus `window.__game` and cheap Lobby rendering, see below). `all` leaves it out for journeys that never open it, as does `VERIFY_SEAM=0` with `up`;
 - a database `racing_verify_<worktree-hash>_s<slot>` on the shared compose Postgres, dropped and recreated empty by every `up`.
 
 These ports avoid `npm run dev` (8080/5173, 8090/5183) and the e2e suite (8081+/5174+). Your own `racing` database and dev servers are never touched: `verify.sh` only kills the process groups it recorded in its pidfiles. Two agents verifying at once must use different slots. `up` refuses a slot whose ports are taken.
@@ -43,7 +43,7 @@ The instance cannot run inside the agent's Bash sandbox: `tsx` fails to create i
 
 ### Rendering
 
-On macOS the journeys' headless Chromium renders WebGL on the GPU (Metal): about 100 fps in a Room, against 18 fps on SwiftShader, and the Lobby loads in a fraction of the time. Elsewhere, and with `VERIFY_GL=software`, it uses SwiftShader, as the e2e suite and CI do. Each `journal.md` names the renderer on its first line. A journey must pass on both: at full speed, states that last seconds under SwiftShader last moments, so poll fast (`intervals: [50]`) for anything transient.
+The journeys' headless Chromium renders WebGL on the GPU on macOS (Metal), and on Linux when you may write to a `/dev/dri/renderD*` node. On an M3 Max that is about 100 fps in a Room, against 18 fps on SwiftShader; on an 8-core Linux laptop with an Intel GPU, `rooms` takes a seventh of the CPU time. Elsewhere, and with `VERIFY_GL=software`, it uses SwiftShader, as the e2e suite and CI do. Each `journal.md` names the renderer on its first line. A journey must pass on both: at full speed, states that last seconds under SwiftShader last moments, so poll fast (`intervals: [50]`) for anything transient.
 
 ### Postgres must be up
 
