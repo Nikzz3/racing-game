@@ -22,8 +22,44 @@ permissions:
   contents: read
 
 jobs:
+  # Most pushes to master repeat a run that just passed on the PR, and release bumps and
+  # docs cannot break a browser journey. The jobs below run unless this says "false", so
+  # if it fails, everything is tested.
+  needed:
+    name: Find the jobs this change needs
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tests: ${{ steps.needed.outputs.tests }}
+      e2e: ${{ steps.needed.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: needed
+        run: .github/scripts/needed-jobs.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Also set when a PR is pushed to, where it means something else.
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+      # For the push to master that merges this PR. Only its name matters, and without it
+      # that push just runs its tests.
+      - if: ${{ github.base_ref == 'master' && steps.needed.outputs.tree }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ steps.needed.outputs.tree }}
+          path: .github/scripts/needed-jobs.sh
+          overwrite: true
+
   js-tests:
     name: TypeScript typecheck + vitest
+    needs: needed
+    if: ${{ !cancelled() && needs.needed.outputs.tests != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The server's Postgres-backed tests (server/src/test-database.ts) are opt-in
@@ -96,6 +132,8 @@ jobs:
 
   e2e:
     name: Playwright e2e tests
+    needs: needed
+    if: ${{ !cancelled() && needs.needed.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     # docs/agents/e2e-testing.md budgets 15 minutes of CI wall time for this suite.
     timeout-minutes: 15
