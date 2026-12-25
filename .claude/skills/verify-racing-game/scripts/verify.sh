@@ -205,11 +205,11 @@ cmd_all() {
       [[ $(basename "$file") == lib.mjs ]] || journeys+=("$(basename "$file" .mjs)")
     done
   fi
-  # One `all` at a time on this machine: another worktree's would starve both. Stock macOS
-  # has no flock, so there it is up to you.
+  # One heavy job at a time on this machine: every project here takes this lock, so do not
+  # hold it around this script. Stock macOS has no flock, so there it is up to you.
   if command -v flock >/dev/null; then
-    exec 9>"/tmp/racing-game-verify-$(id -u).lock"
-    flock -n 9 || { echo "verify: waiting for another 'verify.sh all' on this machine"; flock 9; }
+    exec 9>>"${XDG_RUNTIME_DIR:-/tmp}/heavy-job.lock"
+    flock -n 9 || { echo "verify: waiting for another heavy job on this machine"; flock 9; }
   fi
   local parallel=${VERIFY_PARALLEL:-$(journeys_that_fit)}
   echo "verify: ${#journeys[@]} journeys, $parallel at a time, $VERIFY_GL WebGL"
