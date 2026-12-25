@@ -145,4 +145,4 @@ journeys overlap. Each driver gets a separate browser so one driver's race canno
 the other's WebGL startup in a shared GPU process. CI also skips the wrapper's throwaway
 container in favour of a Postgres 17 service container that starts before
 checkout (`E2E_DATABASE_URL`), and caches `node_modules` and the Playwright headless
-shell keyed on the lockfile.
+shell, keyed on the locked dependencies and on Playwright's version.

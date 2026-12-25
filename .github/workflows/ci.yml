@@ -41,11 +41,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # 68 MB of Blender sources, most of the repo, that no job opens.
+          sparse-checkout: |
+            /*
+            !*.blend
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
+        id: node
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
+      # The same cache as the e2e job's; see there.
+      - id: deps
+        run: |
+          echo "modules=$(jq 'del(.packages.desktop.version)' package-lock.json | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: node-modules-cache
+        with:
+          path: |
+            node_modules
+            */node_modules
+          key: node-modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ steps.deps.outputs.modules }}
+      - if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        run: npm ci
       - run: npm run typecheck
       # Type-aware oxlint reads the same tsconfigs as the typecheck above.
       - run: npm run lint
@@ -101,11 +119,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # 68 MB of Blender sources, most of the repo, that no job opens.
+          sparse-checkout: |
+            /*
+            !*.blend
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         id: node
         with:
           node-version-file: .nvmrc
           cache: npm
+      # A release bumps desktop's version in the lockfile without changing a dependency, so
+      # that line is left out of the key.
+      - id: deps
+        run: |
+          echo "modules=$(jq 'del(.packages.desktop.version)' package-lock.json | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
+          echo "playwright=$(jq -r '.packages["node_modules/playwright-core"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
       # Restoring node_modules whole beats rebuilding it from the npm cache (~5s vs
       # 15-25s). The key carries the Node version because native and .vite dep
       # bundles are version-specific. A miss falls back to `npm ci` below.
@@ -115,17 +144,17 @@ jobs:
           path: |
             node_modules
             */node_modules
-          key: node-modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ steps.deps.outputs.modules }}
       - if: steps.node-modules-cache.outputs.cache-hit != 'true'
         run: npm ci
-      # The browser download is the slow half of `playwright install`; keyed on the
-      # lockfile so a Playwright bump refreshes it. Headless mode only needs the
-      # headless shell, not the full Chromium build.
+      # The browser download is the slow half of `playwright install`; keyed on
+      # Playwright's version, which decides the browser build. Headless mode only needs
+      # the headless shell, not the full Chromium build.
       - uses: actions/cache@v4
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: playwright-${{ runner.os }}-${{ steps.deps.outputs.playwright }}
       - if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps --only-shell chromium
       # No client build: Vite serves the client and the server readiness probe
