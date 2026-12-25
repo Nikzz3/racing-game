@@ -502,20 +502,17 @@ await journey("controls-and-sound", async (j) => {
     await j.shot("s", "20-s-lobby-sound");
   });
 
-  await j.step(
-    "in the Room the engine plays, silent while muted; HUD Mute shows pressed",
-    async () => {
-      await createRoom(s, { playerName: EARS, roomName: `${ROOM} sound` });
-      await j.expect(standings(s)).toContainText(EARS);
-      await s.waitForFunction(() => window.__game !== undefined);
-      await j.expect.poll(sound, slow).toMatchObject({ context: "running", gain: 0 });
-      j.expect((await sound()).engines).toBeGreaterThanOrEqual(1);
-      await j
-        .expect(s.getByRole("button", { name: "Mute", exact: true }))
-        .toHaveAttribute("aria-pressed", "true");
-      j.json("sound-muted", await sound());
-    },
-  );
+  await j.step("in the Room the audio is stopped while muted; HUD Mute shows pressed", async () => {
+    await createRoom(s, { playerName: EARS, roomName: `${ROOM} sound` });
+    await j.expect(standings(s)).toContainText(EARS);
+    await s.waitForFunction(() => window.__game !== undefined);
+    await j.expect.poll(sound, slow).toMatchObject({ context: "suspended", gain: 0 });
+    j.expect((await sound()).engines).toBeGreaterThanOrEqual(1);
+    await j
+      .expect(s.getByRole("button", { name: "Mute", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    j.json("sound-muted", await sound());
+  });
 
   await j.step("M unmutes: gain settles at 0.16 (40% squared)", async () => {
     await s.keyboard.press("m");
@@ -527,11 +524,13 @@ await journey("controls-and-sound", async (j) => {
     await j.shot("s", "21-s-unmuted");
   });
 
-  await j.step("HUD Mute button mutes again: gain falls to 0", async () => {
+  await j.step("HUD Mute button mutes again: the audio stops", async () => {
     const hudMute = s.getByRole("button", { name: "Mute", exact: true });
     await hudMute.click();
     await j.expect(hudMute).toHaveAttribute("aria-pressed", "true");
-    await j.expect.poll(gain, slow).toBeLessThan(0.001);
+    // The context stops at the end of the fade, which leaves the gain just above 0.
+    await j.expect.poll(sound, slow).toMatchObject({ context: "suspended" });
+    j.expect(await gain()).toBeLessThan(0.01);
     await j.shot("s", "22-s-hud-muted");
   });
 
