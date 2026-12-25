@@ -16,7 +16,7 @@ vi.mock("./scene", () => ({
   createScene: vi.fn(() => ({
     scene: { add: vi.fn() },
     camera: new THREE.PerspectiveCamera(64),
-    renderer: { render: vi.fn() },
+    renderer: { render: vi.fn(), setPixelRatio: vi.fn(), setSize: vi.fn() },
     sun: {},
   })),
   disposeRenderer: vi.fn(),
@@ -47,6 +47,7 @@ import { animateCar, createCarMesh, disposeCarMesh } from "./car";
 import { createScene, disposeWorld } from "./scene";
 import { ReplayViewer } from "./replay";
 import { pacerPoseAt } from "./pacer";
+import { capPixelRatio, renderQuality } from "./quality";
 import { JevPanel } from "../ui/jev-panel";
 import { interpolatePose } from "./pose-interpolation";
 
@@ -139,6 +140,22 @@ describe("ReplayViewer lifecycle", () => {
     expect(mesh.position.x).toBe(2.5);
     expect(document.querySelector<HTMLElement>(".replay-finished")!.hidden).toBe(true);
     viewer.dispose();
+  });
+
+  it("keeps to the pixel budget when the window grows", () => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("innerWidth", 2560);
+    vi.stubGlobal("innerHeight", 1440);
+    const viewer = makeViewer("taxi");
+    const { renderer } = vi.mocked(createScene).mock.results[0].value;
+    window.dispatchEvent(new Event("resize"));
+    frame(500);
+    expect(renderer.setSize).toHaveBeenCalledWith(2560, 1440);
+    const ratio = capPixelRatio(2, renderQuality(), 2560, 1440);
+    expect(ratio).toBeLessThan(1);
+    expect(renderer.setPixelRatio).toHaveBeenLastCalledWith(ratio);
+    viewer.dispose();
+    vi.unstubAllGlobals();
   });
 
   it("leaves nothing behind when the scene cannot be built", () => {

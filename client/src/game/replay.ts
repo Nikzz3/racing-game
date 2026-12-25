@@ -21,6 +21,7 @@ import {
   type SceneBundle,
 } from "./scene";
 import { DrivingCamera } from "./driving-camera";
+import { capPixelRatio, renderQuality } from "./quality";
 import { buildTrack } from "./trackMesh";
 import { interpolatePose, type Pose } from "./pose-interpolation";
 
@@ -169,9 +170,13 @@ export class ReplayViewer {
   private applyResize(): void {
     this.resizePending = false;
     const { camera, renderer } = this.bundle;
-    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const width = window.innerWidth;
+    const height = Math.max(1, window.innerHeight);
+    camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    // The pixel budget is for the whole picture, so a larger window needs a lower ratio.
+    renderer.setPixelRatio(capPixelRatio(devicePixelRatio, renderQuality(), width, height));
+    renderer.setSize(width, height);
   }
 
   private onVisibility = (): void => {

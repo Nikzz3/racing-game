@@ -3,6 +3,7 @@ import { SUNSET_RIDGE, type Variant } from "@racing/shared";
 import { createCarMesh, disposeCarMesh } from "./car";
 import { createScene, disposeWorld, renderWorld, updateSun, type SceneBundle } from "./scene";
 import { Pipeline } from "./pipeline";
+import { capPixelRatio, renderQuality } from "./quality";
 import { buildTrack } from "./trackMesh";
 import { gridCamera, gridLens, START_SAMPLE } from "./driving-camera";
 
@@ -109,6 +110,8 @@ export class IntroFlight {
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
     camera.aspect = width / height;
+    // The pixel budget is for the whole picture, so a larger window needs a lower ratio.
+    renderer.setPixelRatio(capPixelRatio(devicePixelRatio, renderQuality(), width, height));
     renderer.setSize(width, height);
   }
 
