@@ -1,0 +1,12 @@
+{
+  "extends": "../client/tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    // three lives in the client workspace, as in vite.config.mjs.
+    "paths": {
+      "three": ["../client/node_modules/@types/three"],
+      "three/addons/*": ["../client/node_modules/@types/three/examples/jsm/*"]
+    }
+  },
+  "include": ["src"]
+}
