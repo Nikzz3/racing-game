@@ -205,7 +205,8 @@ cmd_all() {
       [[ $(basename "$file") == lib.mjs ]] || journeys+=("$(basename "$file" .mjs)")
     done
   fi
-  # One `all` at a time on this machine: another worktree's would starve both.
+  # One `all` at a time on this machine: another worktree's would starve both. Stock macOS
+  # has no flock, so there it is up to you.
   if command -v flock >/dev/null; then
     exec 9>"/tmp/racing-game-verify-$(id -u).lock"
     flock -n 9 || { echo "verify: waiting for another 'verify.sh all' on this machine"; flock 9; }
@@ -235,7 +236,8 @@ cmd_all() {
 
 cmd_one() { # slot journey — one line of cmd_all
   local slot=$1 journey=$2 out="$EVIDENCE_ROOT/.all/$2.log" code=0 t=$SECONDS seam=0
-  ! grep -q 'build: "seam"' "$SKILL_DIR/journeys/$journey.mjs" || seam=1
+  # Any quoted "seam" counts: a needless client costs memory, a missing one the journey.
+  ! grep -qE "[\"'\`]seam[\"'\`]" "$SKILL_DIR/journeys/$journey.mjs" || seam=1
   # An interrupt also ends the step in progress; stay alive to take the slot down after it.
   trap 'code=143' INT TERM
   # Only tear down a slot this call brought up: a refused `up` means someone else's instance
