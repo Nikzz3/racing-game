@@ -49,6 +49,9 @@ between tests, which is safe only because no two workers share a database. Pass
 fails fast with that message. Tests in one spec file spread across workers
 (`fullyParallel`), so specs must not depend on each other or on ordering.
 
+These Vite servers do not watch files (`VITE_NO_WATCH`), so editing the client during a run
+neither reloads the pages under test nor reaches them. Start a new run to test an edit.
+
 The Playwright project runs with `reducedMotion: "reduce"` and a 640×480 viewport;
 canvas cost under software WebGL scales with pixels. A test that asserts layout or
 captures a screenshot sets its own viewport.
