@@ -13,8 +13,9 @@ const envFile = path.resolve(root, "../.env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 const dist = path.join(root, "dist");
 
-// Resolved from typescript's own bin, so no PATH/npx games.
-const tscBin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+// Typescript's own bin, so no PATH/npx games. Its package.json is exported; the bin is not.
+const typescript = createRequire(import.meta.url).resolve("typescript/package.json");
+const tscBin = path.join(path.dirname(typescript), "bin", "tsc");
 const tsc = spawnSync(process.execPath, [tscBin, "-p", path.join(root, "tsconfig.json")], {
   stdio: "inherit",
 });

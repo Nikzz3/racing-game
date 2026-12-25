@@ -21,7 +21,7 @@
     "@types/node": "^25.9.3",
     "electron": "44.3.0",
     "electron-builder": "^26.15.3",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "desktopName": "sunset-ridge-racing.desktop",
   "productName": "Sunset Ridge Racing"
