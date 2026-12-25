@@ -1,9 +1,28 @@
+import { accessSync, constants, globSync } from "node:fs";
 import { defineConfig, devices, type PlaywrightTestConfig } from "@playwright/test";
 import { clientPort, clientUrl, serverPort, WORKERS, workerDatabaseUrl } from "./workers";
 
 type WebServer = Extract<NonNullable<PlaywrightTestConfig["webServer"]>, unknown[]>[number];
 
 const databaseUrl = process.env.DATABASE_URL ?? "";
+
+/** On Linux, a render node this user may open; CI runners have none. */
+function hasGpu(): boolean {
+  if (process.platform !== "linux") return false;
+  return globSync("/dev/dri/renderD*").some((node) => {
+    try {
+      accessSync(node, constants.R_OK | constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+const gl = process.env.E2E_GL ?? (hasGpu() ? "gpu" : "software");
+if (gl !== "gpu" && gl !== "software") {
+  throw new Error(`E2E_GL must be "gpu" or "software", got ${JSON.stringify(gl)}`);
+}
 
 /**
  * One server and one Vite dev server per worker (see workers.ts). Playwright's
@@ -85,8 +104,9 @@ export default defineConfig({
         // or take screenshots set the viewport they need themselves.
         viewport: { width: 640, height: 480 },
         launchOptions: {
-          // No GPU in CI (or in a headless local run), so the race scene renders on
-          // SwiftShader. Chromium's docs/gpu/swiftshader.md deprecate the *silent*
+          // The GPU where there is one (Linux only, the same flags as the
+          // verify-racing-game skill): software WebGL takes every core and several times
+          // as long. CI has no GPU, so there the race scene renders on SwiftShader. Chromium's docs/gpu/swiftshader.md deprecate the *silent*
           // WebGL fallback ("WebGL context creation will soon fail instead of falling
           // back to SwiftShader") and give this exact switch triple as the opt-in.
           // Playwright's Chromium launcher (playwright-core 1.61, Chromium class in
@@ -94,7 +114,10 @@ export default defineConfig({
           // platform; it is repeated here so the config does not depend on that. The
           // --use-gl / --use-angle pair makes the backend an explicit choice rather
           // than a fallback that a future Chromium can remove.
-          args: ["--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader-webgl"],
+          args:
+            gl === "gpu"
+              ? ["--use-angle=gl-egl", "--enable-gpu", "--ignore-gpu-blocklist"]
+              : ["--enable-unsafe-swiftshader", "--use-gl=angle", "--use-angle=swiftshader-webgl"],
         },
       },
     },

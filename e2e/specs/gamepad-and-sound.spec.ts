@@ -151,8 +151,10 @@ test("plays the race at the Lobby's volume and mutes from the HUD or the M key",
 
   await hudMute.click();
   await expect(hudMute).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(gain).toBeLessThan(0.001);
+  // A suspended context is silent. It keeps the gain the fade had reached by then, which is
+  // not quite 0 when the audio clock lags behind the timer that suspends it.
   await expect.poll(() => sound().then((s) => s?.context)).toBe("suspended");
+  expect(await gain()).toBeLessThan(0.04);
 
   // Both choices persist like the other Lobby choices.
   await page.reload();

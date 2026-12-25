@@ -45,7 +45,7 @@ const slow = { timeout: 60_000 };
 /**
  * Steering eases back to centre after a release rather than snapping, so the car keeps
  * turning briefly. Resolves with the state once the car moves between two reads without
- * turning.
+ * turning, or has stopped, which ends any turn too.
  */
 async function straightened(game: GameSeamFixture) {
   let last = await game.state();
@@ -55,7 +55,7 @@ async function straightened(game: GameSeamFixture) {
       last = await game.state();
       const moved =
         last.position.x !== previous.position.x || last.position.z !== previous.position.z;
-      return moved && Math.abs(last.heading - previous.heading) < 1e-6;
+      return last.speed === 0 || (moved && Math.abs(last.heading - previous.heading) < 1e-6);
     }, slow)
     .toBe(true);
   return last;
@@ -103,7 +103,8 @@ test("drives with a pedal and the steering slider held at once", async ({ page, 
   await expect(gas).not.toHaveClass(/\bpressed\b/);
   await expect.poll(async () => Math.abs(await knobOffset(steer, knob))).toBeLessThan(1);
   const released = await straightened(game);
-  await expect.poll(speed, slow).toBeLessThan(released.speed - 2);
+  // At a full frame rate the car may already have all but stopped by then.
+  await expect.poll(speed, slow).toBeLessThan(Math.max(released.speed - 2, 0.1));
   expect(await heading()).toBeCloseTo(released.heading, 6);
 
   // BRAKE held past a standstill reverses, which coasting alone never does.
