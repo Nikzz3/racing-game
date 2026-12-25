@@ -39,8 +39,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Also set when a PR is pushed to, where it means something else.
           BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-      # For the push to master that merges this PR. Only its name matters.
+      # For the push to master that merges this PR. Only its name matters, and without it
+      # that push just runs its tests.
       - if: ${{ github.base_ref == 'master' && steps.needed.outputs.tree }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: tested-${{ steps.needed.outputs.tree }}
