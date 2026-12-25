@@ -1,5 +1,5 @@
-// Sandcastle orchestration loop: plan -> implement + review (per issue, in
-// parallel) -> merge into the integration branch. Repeats up to MAX_ITERATIONS
+// Sandcastle orchestration loop: plan -> implement + review (per issue, two at
+// a time) -> merge into the integration branch. Repeats up to MAX_ITERATIONS
 // so issues unblocked by a round of merges are picked up next round. Master is
 // never touched; promoting integration to master is a human-driven step.
 //
@@ -8,6 +8,7 @@
 import * as sandcastle from "@ai-hero/sandcastle";
 import { podman } from "@ai-hero/sandcastle/sandboxes/podman";
 import { execSync } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { z } from "zod";
 
 const planSchema = z.object({
@@ -15,6 +16,9 @@ const planSchema = z.object({
 });
 
 const MAX_ITERATIONS = 10;
+// Each sandbox runs an agent plus this repo's type checks and tests, which take every core
+// they can get, and a plan may name any number of issues.
+const MAX_SANDBOXES = 2;
 const PLANNER_AGENT = sandcastle.claudeCode("claude-opus-4-8");
 const IMPLEMENTER_AGENT = sandcastle.claudeCode("claude-fable-5");
 const REVIEWER_AGENT = sandcastle.claudeCode("claude-fable-5");
@@ -24,6 +28,7 @@ const INTEGRATION_BRANCH = "integration/sandcastle";
 // Share the host Codex login with every ephemeral container. Run `codex login`
 // on the host to create/refresh this subscription credential.
 const SANDBOX = podman({
+  cpus: Math.max(1, Math.floor(availableParallelism() / MAX_SANDBOXES)),
   mounts: [
     { hostPath: "~/.codex/auth.json", sandboxPath: "/home/agent/.codex/auth.json", readonly: true },
   ],
@@ -84,44 +89,46 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
     break;
   }
 
-  console.log(`Planning complete. ${issues.length} issue(s) to work in parallel:`);
+  console.log(`Planning complete. ${issues.length} issue(s) to work, ${MAX_SANDBOXES} at a time:`);
   for (const issue of issues) console.log(`  ${issue.id}: ${issue.title} → ${issue.branch}`);
 
   // Implementer and reviewer share one sandbox per issue; the reviewer only runs
   // if the implementer committed. allSettled keeps one failure from cancelling the rest.
-  const settled = await Promise.allSettled(
-    issues.map(async (issue) => {
-      const sandbox = await sandcastle.createSandbox({
-        branch: issue.branch,
-        baseBranch: INTEGRATION_BRANCH,
-        sandbox: SANDBOX,
-        hooks,
-        copyToWorktree,
+  const workOn = async (issue: (typeof issues)[number]) => {
+    const sandbox = await sandcastle.createSandbox({
+      branch: issue.branch,
+      baseBranch: INTEGRATION_BRANCH,
+      sandbox: SANDBOX,
+      hooks,
+      copyToWorktree,
+    });
+    try {
+      const implement = await sandbox.run({
+        name: "implementer",
+        maxIterations: 100,
+        agent: IMPLEMENTER_AGENT,
+        promptFile: "./.sandcastle/implement-prompt.md",
+        promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch },
       });
-      try {
-        const implement = await sandbox.run({
-          name: "implementer",
-          maxIterations: 100,
-          agent: IMPLEMENTER_AGENT,
-          promptFile: "./.sandcastle/implement-prompt.md",
-          promptArgs: { TASK_ID: issue.id, ISSUE_TITLE: issue.title, BRANCH: issue.branch },
-        });
-        if (implement.commits.length === 0) return implement;
+      if (implement.commits.length === 0) return implement;
 
-        const review = await sandbox.run({
-          name: "reviewer",
-          maxIterations: 1,
-          agent: REVIEWER_AGENT,
-          promptFile: "./.sandcastle/review-prompt.md",
-          promptArgs: { BRANCH: issue.branch },
-        });
-        // Each run only reports its own commits; the merge phase needs both.
-        return { ...review, commits: [...implement.commits, ...review.commits] };
-      } finally {
-        await sandbox.close();
-      }
-    }),
-  );
+      const review = await sandbox.run({
+        name: "reviewer",
+        maxIterations: 1,
+        agent: REVIEWER_AGENT,
+        promptFile: "./.sandcastle/review-prompt.md",
+        promptArgs: { BRANCH: issue.branch },
+      });
+      // Each run only reports its own commits; the merge phase needs both.
+      return { ...review, commits: [...implement.commits, ...review.commits] };
+    } finally {
+      await sandbox.close();
+    }
+  };
+  const settled: PromiseSettledResult<Awaited<ReturnType<typeof workOn>>>[] = [];
+  for (let i = 0; i < issues.length; i += MAX_SANDBOXES) {
+    settled.push(...(await Promise.allSettled(issues.slice(i, i + MAX_SANDBOXES).map(workOn))));
+  }
 
   const completedIssues = issues.filter((issue, i) => {
     const outcome = settled[i]!;
