@@ -1,7 +1,11 @@
 import * as THREE from "three";
 
 const solid = new WeakMap<THREE.Material, THREE.Material>();
-const lining = new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 1, envMapIntensity: 0 });
+const lining = new THREE.MeshStandardMaterial({
+  color: 0x050608,
+  roughness: 1,
+  envMapIntensity: 0,
+});
 
 /**
  * The Hyper's (`race-future`) mirrored right half is built inside-out and its shell is hollow, so
@@ -16,6 +20,7 @@ export function solidify(car: THREE.Group): void {
       material = source.clone();
       material.side = THREE.DoubleSide;
       // Cloning a material leaves its shader hook behind.
+      // oxlint-disable-next-line typescript/unbound-method -- copied from one material to another, never called here
       material.onBeforeCompile = source.onBeforeCompile;
       solid.set(source, material);
     }

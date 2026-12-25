@@ -61,7 +61,11 @@ export class Take {
     const last = heading.length - 1;
     // Past either end the heading carries on turning, so the average never lags there.
     const read = (i: number) =>
-      i < 0 ? 2 * heading[0] - heading[Math.min(last, -i)] : i > last ? 2 * heading[last] - heading[Math.max(0, 2 * last - i)] : heading[i];
+      i < 0
+        ? 2 * heading[0] - heading[Math.min(last, -i)]
+        : i > last
+          ? 2 * heading[last] - heading[Math.max(0, 2 * last - i)]
+          : heading[i];
     this.poses.forEach((pose, i) => {
       let sum = 0;
       let total = 0;
@@ -212,7 +216,10 @@ export function simulate(options: SimOptions): Take[] {
       c.take.poses.push({
         x: car.x,
         z: car.z,
-        heading: i >= 0 && c.take.poses.length ? unwrap(c.take.poses.at(-1)!.heading, car.heading) : car.heading,
+        heading:
+          i >= 0 && c.take.poses.length
+            ? unwrap(c.take.poses.at(-1)!.heading, car.heading)
+            : car.heading,
         speed: car.speed,
         steer: (c.wheel += (steer - c.wheel) * 0.08),
         throttle: brake > 0 ? 0 : throttle,

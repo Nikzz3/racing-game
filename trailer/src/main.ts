@@ -28,7 +28,13 @@ const find = (id: string) => {
 
 const film = {
   ready: load(),
-  list: () => SHOTS.map(({ id, frames, hud, world }) => ({ id, frames, hud: Boolean(hud), world: JSON.stringify(world) })),
+  list: () =>
+    SHOTS.map(({ id, frames, hud, world }) => ({
+      id,
+      frames,
+      hud: Boolean(hud),
+      world: JSON.stringify(world),
+    })),
   open(id: string) {
     reel = new Reel(find(id));
   },

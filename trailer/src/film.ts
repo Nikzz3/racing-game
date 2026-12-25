@@ -39,7 +39,7 @@ export interface Shot {
   /** Changes the grade over the shot. */
   light?(t: number): Partial<Grade>;
   /** Draws the game's HUD for this time; its overlay is captured in a pass of its own. */
-  hud?(host: HTMLElement): (t: number) => void;
+  hud?: (host: HTMLElement) => (t: number) => void;
 }
 
 /** What a shot sees of the world it is staged in. */
@@ -67,7 +67,6 @@ export class Stage {
       return pose;
     };
   }
-
 }
 
 function pose3d(mesh: THREE.Group, pose: Pose): void {
@@ -102,7 +101,11 @@ export async function load(): Promise<void> {
   await document.fonts.ready;
 }
 
-function openWorld(shot: Shot): { scene: THREE.Scene; renderer: THREE.WebGLRenderer; bundle: SceneBundle | null } {
+function openWorld(shot: Shot): {
+  scene: THREE.Scene;
+  renderer: THREE.WebGLRenderer;
+  bundle: SceneBundle | null;
+} {
   if (shot.world === "garage") {
     if (!garage) {
       const stage = new GarageStage(host(), host());
@@ -157,7 +160,12 @@ export class Reel {
     if (bundle) {
       this.camera.far = bundle.camera.far;
       const extent = shot.shadow ?? 60;
-      Object.assign(bundle.sun.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent });
+      Object.assign(bundle.sun.shadow.camera, {
+        left: -extent,
+        right: extent,
+        top: extent,
+        bottom: -extent,
+      });
       bundle.sun.shadow.camera.updateProjectionMatrix();
       const sky = scene.getObjectByName("sky") as THREE.Mesh | undefined;
       this.sky = (sky?.material as THREE.ShaderMaterial) ?? null;
@@ -222,7 +230,11 @@ export class Reel {
       far.project(camera);
       if (seen) sun = new THREE.Vector2(far.x / 2 + 0.5, far.y / 2 + 0.5);
     }
-    return this.post.develop({ ...GRADE, ...(bundle ? {} : { exposure: 1 }), ...shot.grade, ...shot.light?.(middle) }, sun, index);
+    return this.post.develop(
+      { ...GRADE, ...(bundle ? {} : { exposure: 1 }), ...shot.grade, ...shot.light?.(middle) },
+      sun,
+      index,
+    );
   }
 
   /** What the microphone at the camera would hear, frame by frame. */

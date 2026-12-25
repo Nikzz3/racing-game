@@ -29,7 +29,12 @@ let encoder = null;
 let received = 0;
 let world = null;
 // Frames travel over a WebSocket: Chrome takes a second to upload 8 MB with fetch.
-const frames = new WebSocketServer({ port: 0, host: "127.0.0.1", maxPayload: 1 << 25, perMessageDeflate: false });
+const frames = new WebSocketServer({
+  port: 0,
+  host: "127.0.0.1",
+  maxPayload: 1 << 25,
+  perMessageDeflate: false,
+});
 frames.on("connection", (socket) =>
   socket.on("message", (pixels) =>
     encoder.stdin.write(pixels, () => {
@@ -64,7 +69,10 @@ try {
   let page = await openPage();
   const wanted = values.shots?.split(",");
   if (mode === "log")
-    writeFileSync(out("log", "order.json"), JSON.stringify(await page.evaluate(() => window.film.list())));
+    writeFileSync(
+      out("log", "order.json"),
+      JSON.stringify(await page.evaluate(() => window.film.list())),
+    );
   const shots = (await page.evaluate(() => window.film.list())).filter(
     (s) => !wanted || wanted.includes(s.id),
   );
@@ -95,12 +103,18 @@ try {
     world = shot.world;
     await page.evaluate((id) => window.film.open(id), shot.id);
     if (mode === "log") {
-      writeFileSync(out("log", `${shot.id}.json`), JSON.stringify(await page.evaluate(() => window.film.log())));
+      writeFileSync(
+        out("log", `${shot.id}.json`),
+        JSON.stringify(await page.evaluate(() => window.film.log())),
+      );
     } else if (mode === "stills") {
       for (const [n, u] of values.at.split(",").map(Number).entries()) {
         const index = Math.min(shot.frames - 1, Math.floor(u * shot.frames));
         const image = await page.evaluate(([i, q]) => window.film.still(i, q), [index, quality]);
-        writeFileSync(out("stills", `${shot.id}-${n}.jpg`), Buffer.from(image.split(",")[1], "base64"));
+        writeFileSync(
+          out("stills", `${shot.id}-${n}.jpg`),
+          Buffer.from(image.split(",")[1], "base64"),
+        );
       }
     } else {
       const file = out("shots", `${shot.id}.mkv`);
@@ -113,9 +127,14 @@ try {
         { stdio: ["pipe", "inherit", "inherit"] },
       );
       const done = new Promise((resolve, reject) =>
-        encoder.on("close", (code) => (code ? reject(new Error(`ffmpeg exited ${code}`)) : resolve())),
+        encoder.on("close", (code) =>
+          code ? reject(new Error(`ffmpeg exited ${code}`)) : resolve(),
+        ),
       );
-      const ms = await page.evaluate(([n, q, port]) => window.film.run(n, q, port), [shot.frames, quality, frames.address().port]);
+      const ms = await page.evaluate(
+        ([n, q, port]) => window.film.run(n, q, port),
+        [shot.frames, quality, frames.address().port],
+      );
       encoder.stdin.end();
       await done;
       renameSync(partial, file);

@@ -8,7 +8,9 @@ import { ENGINE_LOOP_RPMS, engineLoop, roadLoop } from "../../client/src/game/so
 const RATE = 48000;
 const PER_FRAME = RATE / 60;
 const root = resolve(import.meta.dirname, "../dist");
-const order: { id: string; frames: number }[] = JSON.parse(readFileSync(`${root}/log/order.json`, "utf8"));
+const order: { id: string; frames: number }[] = JSON.parse(
+  readFileSync(`${root}/log/order.json`, "utf8"),
+);
 const loops = ENGINE_LOOP_RPMS.map((rpm, i) => engineLoop(RATE, rpm, i + 1));
 const road = roadLoop(RATE);
 const total = order.reduce((n, s) => n + s.frames, 0) * PER_FRAME;
@@ -16,17 +18,38 @@ const mix = new Float32Array(total * 2);
 
 /** Shots in slow motion sound slowed down too. */
 const SLOW: Record<string, number> = { "23-slowmo": 0.45, "25-ramp": 0.8 };
-const LEVEL: Record<string, number> = { "01-whoosh": 1.7, "09-go": 1.3, "15-bumper": 1.2, "23-slowmo": 0.7 };
+const LEVEL: Record<string, number> = {
+  "01-whoosh": 1.7,
+  "09-go": 1.3,
+  "15-bumper": 1.2,
+  "23-slowmo": 0.7,
+};
 
 /** On the grid the cars stand still, so their drivers blip the throttle: seconds into the trailer, length, how far. */
-const BLIPS = [[12.15, 0.3, 0.7], [12.7, 0.22, 0.5], [13.2, 0.34, 0.85], [13.75, 0.2, 0.6], [14.15, 0.36, 0.95], [14.7, 0.2, 0.7], [15.12, 1.2, 1]];
+const BLIPS = [
+  [12.15, 0.3, 0.7],
+  [12.7, 0.22, 0.5],
+  [13.2, 0.34, 0.85],
+  [13.75, 0.2, 0.6],
+  [14.15, 0.36, 0.95],
+  [14.7, 0.2, 0.7],
+  [15.12, 1.2, 1],
+];
 const blip = (t: number, car: number) => {
   const lag = car * 0.045;
-  return BLIPS.reduce((most, [at, length, depth], i) => ((i + car) % 3 === 2 && at < 15 ? most : t > at + lag && t < at + lag + length ? Math.max(most, depth) : most), 0);
+  return BLIPS.reduce(
+    (most, [at, length, depth], i) =>
+      (i + car) % 3 === 2 && at < 15
+        ? most
+        : t > at + lag && t < at + lag + length
+          ? Math.max(most, depth)
+          : most,
+    0,
+  );
 };
 
 let seed = 11;
-const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
 
 /** What the smooth loops lack: every firing lands a little differently, and breathes noise through the pipe. */
 class Exhaust {
@@ -53,7 +76,10 @@ class Exhaust {
     const k = Math.min(0.9, (this.tone * (0.7 + rpm / 7000) * 6.28) / RATE);
     this.low += k * (hiss * burst - this.low - 0.45 * this.band);
     this.band += k * this.low;
-    return [0.45 + 0.8 * burst + this.wander * 6, (this.low * 1.5 + hiss * burst * 0.12) * (0.35 + 0.65 * load)];
+    return [
+      0.45 + 0.8 * burst + this.wander * 6,
+      (this.low * 1.5 + hiss * burst * 0.12) * (0.35 + 0.65 * load),
+    ];
   }
 }
 
@@ -65,7 +91,9 @@ const tap = (loop: Float32Array, at: number) => {
 
 let offset = 0;
 for (const { id, frames } of order) {
-  const rows: { eye: number[]; forward: number[]; cars: number[][] }[] = JSON.parse(readFileSync(`${root}/log/${id}.json`, "utf8"));
+  const rows: { eye: number[]; forward: number[]; cars: number[][] }[] = JSON.parse(
+    readFileSync(`${root}/log/${id}.json`, "utf8"),
+  );
   const slow = SLOW[id] ?? 1;
   const gain = LEVEL[id] ?? 1;
   const count = rows[0].cars.length;
@@ -76,7 +104,16 @@ for (const { id, frames } of order) {
     const detune = 1 + [0, 0.06, -0.07, 0.11, -0.12, 0.03][c % 6];
     const [, , v0, th0] = rows[0].cars[c];
     for (let i = 0; i < 60; i++) engine.update(1 / 60, v0, th0);
-    let before: { distance: number; pan: number; level: number; pitch: number; levels: number[]; rpm: number; load: number; wind: number } | null = null;
+    let before: {
+      distance: number;
+      pan: number;
+      level: number;
+      pitch: number;
+      levels: number[];
+      rpm: number;
+      load: number;
+      wind: number;
+    } | null = null;
     const phase = loops.map((_, i) => c * 977 + i * 131);
     let roadPhase = c * 5003;
     for (let f = 0; f < frames; f++) {
@@ -86,13 +123,25 @@ for (const { id, frames } of order) {
       const throttle = seconds > 12 && seconds < 16.1 && speed < 1 ? blip(seconds, c) : pressed;
       engine.update(slow / 60, speed, throttle);
       const flat = Math.hypot(forward[0], forward[1]) || 1;
-      const ear = hearing({ x: eye[0], z: eye[2], forwardX: forward[0] / flat, forwardZ: forward[1] / flat }, x, z);
+      const ear = hearing(
+        { x: eye[0], z: eye[2], forwardX: forward[0] / flat, forwardZ: forward[1] / flat },
+        x,
+        z,
+      );
       const distance = Math.hypot(ear.distance, eye[1]);
       const receding: number = before && f > 0 ? (distance - before.distance) * 60 : 0;
-      const pitch = before ? before.pitch + (dopplerShift(Math.max(-90, Math.min(90, receding)) * 1.3) * slow - before.pitch) * 0.5 : slow;
+      const pitch = before
+        ? before.pitch +
+          (dopplerShift(Math.max(-90, Math.min(90, receding)) * 1.3) * slow - before.pitch) * 0.5
+        : slow;
       const now = {
-        distance, pan: ear.pan, level: Math.min(1, 7 / Math.max(3, distance)) ** 1.15, pitch,
-        levels: engineLoopLevels(engine.rpm, ENGINE_LOOP_RPMS), rpm: engine.rpm, load: engine.load,
+        distance,
+        pan: ear.pan,
+        level: Math.min(1, 7 / Math.max(3, distance)) ** 1.15,
+        pitch,
+        levels: engineLoopLevels(engine.rpm, ENGINE_LOOP_RPMS),
+        rpm: engine.rpm,
+        load: engine.load,
         wind: Math.min(1, speed / 65) ** 2,
       };
       const from = before ?? now;
@@ -109,7 +158,10 @@ for (const { id, frames } of order) {
           if (l > 0.001) tone += l * tap(loops[i], phase[i]);
         }
         roadPhase += 1.1 * mixUp(from.pitch, now.pitch);
-        const out = (Math.tanh((tone * lump * 0.75 + rasp * 0.9) * (0.45 + 0.75 * load) * 1.5) * 0.6 + tap(road, roadPhase) * 0.6 * mixUp(from.wind, now.wind)) * mixUp(from.level, now.level);
+        const out =
+          (Math.tanh((tone * lump * 0.75 + rasp * 0.9) * (0.45 + 0.75 * load) * 1.5) * 0.6 +
+            tap(road, roadPhase) * 0.6 * mixUp(from.wind, now.wind)) *
+          mixUp(from.level, now.level);
         // Each cut fades over a few milliseconds so it never clicks.
         const edge = Math.min(1, (f * PER_FRAME + s) / 240, ((frames - f) * PER_FRAME - s) / 240);
         const angle = ((mixUp(from.pan, now.pan) + 1) * Math.PI) / 4;

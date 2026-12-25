@@ -28,7 +28,9 @@ export function beside(pose: Pose, right: number, up: number, ahead: number): TH
 /** Hand-held drift: slow, smooth and never repeating within a shot. */
 export function handheld(t: number, amount: number, seed = 0): THREE.Vector3 {
   const n = (a: number, b: number, c: number) =>
-    Math.sin(t * a + seed) * 0.5 + Math.sin(t * b + seed * 2.3) * 0.3 + Math.sin(t * c + seed * 4.1) * 0.2;
+    Math.sin(t * a + seed) * 0.5 +
+    Math.sin(t * b + seed * 2.3) * 0.3 +
+    Math.sin(t * c + seed * 4.1) * 0.2;
   return V(n(2.1, 5.3, 11.7), n(1.7, 4.9, 13.1), n(2.6, 6.1, 10.3)).multiplyScalar(amount);
 }
 
@@ -113,11 +115,22 @@ export function gameplay(play: Play): Shot {
     hud(host) {
       const { track, along, length } = course(slug);
       const nothing = () => undefined;
-      const hud = new Hud(host, play.room, nothing, track.checkpoints.length, nothing, track, { start: nothing, cycle: nothing }, nothing);
+      const hud = new Hud(
+        host,
+        play.room,
+        nothing,
+        track.checkpoints.length,
+        nothing,
+        track,
+        { start: nothing, cycle: nothing },
+        nothing,
+      );
       host.querySelector<HTMLElement>(".hud-actions")!.style.display = "none";
       // The HUD's map is drawn to a fixed window that Arrowhead, the largest circuit, runs out of.
       if (slug === "arrowhead") host.querySelector<HTMLElement>(".hud-map")!.style.display = "none";
-      const gates = track.checkpoints.map((c) => along[nearestCenterline(c.x, c.z, track.samples).index]);
+      const gates = track.checkpoints.map(
+        (c) => along[nearestCenterline(c.x, c.z, track.samples).index],
+      );
       const cars = takes();
       const id = (i: number) => (i === play.me ? "me" : `car-${i}`);
       const laps = play.laps ?? 3;
@@ -164,7 +177,9 @@ export function gameplay(play: Play): Shot {
         hud.setRaceClock(now * 1000);
         hud.setSpeed(me.speed);
         hud.setPosition(me.x, me.z);
-        hud.setRemotePositions(poses.flatMap((p, i) => (i === play.me ? [] : [{ id: id(i), x: p.x, z: p.z }])));
+        hud.setRemotePositions(
+          poses.flatMap((p, i) => (i === play.me ? [] : [{ id: id(i), x: p.x, z: p.z }])),
+        );
         hud.setCurrentLap(ran > 0 ? (finishedAt === null ? ran : ran - finishedAt) : null);
       };
     },

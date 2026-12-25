@@ -144,9 +144,19 @@ export class Post {
        gl_FragColor = vec4(clamp(color, 0., 1.) * min(fade, 1.), 1.);
      }`,
     {
-      map: null, bloomMap: null, shaftMap: null, exposure: 1, bloom: 0, rays: 0, contrast: 1,
-      saturation: 1, vignette: 0, fade: 1, seed: 0,
-      shadows: new THREE.Vector3(), highlights: new THREE.Vector3(),
+      map: null,
+      bloomMap: null,
+      shaftMap: null,
+      exposure: 1,
+      bloom: 0,
+      rays: 0,
+      contrast: 1,
+      saturation: 1,
+      vignette: 0,
+      fade: 1,
+      seed: 0,
+      shadows: new THREE.Vector3(),
+      highlights: new THREE.Vector3(),
     },
   );
 

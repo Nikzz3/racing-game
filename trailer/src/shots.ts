@@ -7,13 +7,27 @@ const STORM = "stormhaven";
 const ARROW = "arrowhead";
 
 /** Fog renders near white; hold it back until the forest reads as silhouettes. */
-const FOG = { exposure: 0.82, contrast: 1.22, saturation: 0.82, bloom: 0.05, vignette: 0.55, shadows: [-0.02, 0.0, 0.03], highlights: [0, 0, 0] } satisfies Shot["grade"];
+const FOG = {
+  exposure: 0.82,
+  contrast: 1.22,
+  saturation: 0.82,
+  bloom: 0.05,
+  vignette: 0.55,
+  shadows: [-0.02, 0.0, 0.03],
+  highlights: [0, 0, 0],
+} satisfies Shot["grade"];
 
 const opening: Shot[] = [
   action({
     id: "01-whoosh",
     frames: 120,
-    sim: { track: RIDGE, from: 893, seconds: 3, speed: 50, drivers: [{ variant: "race", lane: 0.5 }] },
+    sim: {
+      track: RIDGE,
+      from: 893,
+      seconds: 3,
+      speed: 50,
+      drivers: [{ variant: "race", lane: 0.5 }],
+    },
     preroll: 0,
     look: ([car], t) => ({
       eye: spot(RIDGE, 975, -5.4, 0.4).add(handheld(t, 0.012)),
@@ -29,7 +43,12 @@ const opening: Shot[] = [
     samples: 8,
     shadow: 200,
     setup(stage) {
-      const eye = dolly([V(-430, 156, 262), V(-385, 138, 226), V(-338, 120, 188), V(-292, 104, 150)]);
+      const eye = dolly([
+        V(-430, 156, 262),
+        V(-385, 138, 226),
+        V(-338, 120, 188),
+        V(-292, 104, 150),
+      ]);
       const aim = dolly([V(10, 50, -60), V(20, 40, -66), V(34, 32, -74)]);
       return (t) => {
         const u = t / 4;
@@ -101,7 +120,11 @@ const grid = [0, 1, 2, 3, 4, 5].map((i) => ({
 const launch = [
   { ...grid[0], pace: (t: number) => Math.max(0, t - 4) * 24 },
   { ...grid[1], gap: (t: number) => Math.max(0, t - 4.4) * 1.6 },
-  { ...grid[2], variant: "sedan-sports" as const, gap: (t: number) => -9.8 + Math.max(0, t - 4) * 1.5 },
+  {
+    ...grid[2],
+    variant: "sedan-sports" as const,
+    gap: (t: number) => -9.8 + Math.max(0, t - 4) * 1.5,
+  },
   { ...grid[3], gap: (t: number) => -9.8 + Math.max(0, t - 4) * 1.2 },
   { ...grid[4], gap: (t: number) => -19.6 + Math.max(0, t - 4) * 1.5 },
   { ...grid[5], gap: (t: number) => -19.6 + Math.max(0, t - 4) * 1 },
@@ -218,7 +241,11 @@ const ridge: Shot[] = [
       speed: 40,
       drivers: [
         { ...field[0], lane: 1.8, pace: 40 },
-        { ...field[2], gap: (t) => -11 + Math.max(0, t - 0.8) * 9.5, lane: (t) => lerp(1.6, -2.4, ease(t, 0.9, 1.6)) },
+        {
+          ...field[2],
+          gap: (t) => -11 + Math.max(0, t - 0.8) * 9.5,
+          lane: (t) => lerp(1.6, -2.4, ease(t, 0.9, 1.6)),
+        },
         { ...field[3], gap: 13, lane: 2.4 },
         { ...field[1], gap: 24, lane: 0.5 },
       ],
@@ -251,7 +278,12 @@ const arrow: Shot[] = [
     },
     smooth: 0.6,
     look: ([car], t) => ({
-      eye: beside(car, lerp(-16, -5, t / 2), lerp(14, 2.2, ease(t, 0, 2)), lerp(-26, 9, ease(t, 0, 2))),
+      eye: beside(
+        car,
+        lerp(-16, -5, t / 2),
+        lerp(14, 2.2, ease(t, 0, 2)),
+        lerp(-26, 9, ease(t, 0, 2)),
+      ),
       aim: beside(car, 0, 0.6, lerp(6, -5, t / 2)),
       fov: 50,
     }),
@@ -265,7 +297,10 @@ const arrow: Shot[] = [
       from: 655,
       seconds: 2.5,
       speed: 58,
-      drivers: [{ variant: "race", lane: 0 }, { variant: "hatchback-sports", gap: 8.5, lane: -2.6 }],
+      drivers: [
+        { variant: "race", lane: 0 },
+        { variant: "hatchback-sports", gap: 8.5, lane: -2.6 },
+      ],
     },
     smooth: 0.12,
     look: ([car], t) => ({
@@ -317,7 +352,13 @@ const storm: Shot[] = [
     id: "18-esses",
     frames: 120,
     preset: "dusk",
-    sim: { track: STORM, from: 770, seconds: 3.5, speed: 42, drivers: pack.slice(0, 5).map((d, i) => ({ ...d, lane: undefined, gap: -i * 8 })) },
+    sim: {
+      track: STORM,
+      from: 770,
+      seconds: 3.5,
+      speed: 42,
+      drivers: pack.slice(0, 5).map((d, i) => ({ ...d, lane: undefined, gap: -i * 8 })),
+    },
     smooth: 0.8,
     look: ([car], t) => ({
       eye: beside(car, lerp(7, -4, t / 2), lerp(13, 9, t / 2), -36),
@@ -342,7 +383,16 @@ const storm: Shot[] = [
     id: "20-dusk-side",
     frames: 60,
     preset: "dusk",
-    sim: { track: STORM, from: 1560, seconds: 2.5, speed: 64, drivers: [{ ...pack[1], lane: -1 }, { ...pack[2], lane: 2, gap: (t) => -5 + t * 2 }] },
+    sim: {
+      track: STORM,
+      from: 1560,
+      seconds: 2.5,
+      speed: 64,
+      drivers: [
+        { ...pack[1], lane: -1 },
+        { ...pack[2], lane: 2, gap: (t) => -5 + t * 2 },
+      ],
+    },
     smooth: 0.4,
     look: ([car], t) => ({
       eye: beside(car, lerp(-6.4, -5.2, t), 0.75, lerp(5.5, 3, t)),
@@ -497,7 +547,11 @@ const finale: Shot[] = [
       speed: 58,
       drivers: [
         { ...field[1], lane: 2.2, pace: (t) => (t < 2.4 ? 58 : 60) },
-        { ...field[0], gap: (t) => -11 + Math.min(20, Math.max(0, t - 0.7) * 9), lane: (t) => lerp(1.8, -1.8, ease(t, 0.8, 1.5)) },
+        {
+          ...field[0],
+          gap: (t) => -11 + Math.min(20, Math.max(0, t - 0.7) * 9),
+          lane: (t) => lerp(1.8, -1.8, ease(t, 0.8, 1.5)),
+        },
         { ...field[2], gap: -20, lane: -1 },
       ],
     },
@@ -533,5 +587,12 @@ const finale: Shot[] = [
 ];
 
 export const SHOTS: Shot[] = [
-  ...opening, ...gridShots, ...ridge, ...arrow, ...storm, ...calm, ...cars, ...finale,
+  ...opening,
+  ...gridShots,
+  ...ridge,
+  ...arrow,
+  ...storm,
+  ...calm,
+  ...cars,
+  ...finale,
 ];
