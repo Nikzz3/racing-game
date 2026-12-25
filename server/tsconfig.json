@@ -8,6 +8,7 @@
     "strict": true,
     "resolveJsonModule": true,
     "noEmit": true,
+    "incremental": true,
     "skipLibCheck": true
   },
   "include": ["src"]
