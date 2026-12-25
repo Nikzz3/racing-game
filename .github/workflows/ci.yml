@@ -131,12 +131,18 @@ jobs:
         run: python -m pytest rl/tests/ -v
 
   e2e:
-    name: Playwright e2e tests
+    name: Playwright e2e tests (${{ matrix.shard }}/2)
     needs: needed
     if: ${{ !cancelled() && needs.needed.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     # docs/agents/e2e-testing.md budgets 15 minutes of CI wall time for this suite.
     timeout-minutes: 15
+    # Everyone waits for this job, so each half of the suite gets a runner of its own. A
+    # full lap takes most of a minute in real time, so more shards would gain little.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # Same Postgres major as production and the server tests. A service container
     # starts before checkout in ~9s; letting the wrapper pull and boot its own
     # testcontainer inside the test step took ~14s. The runner image's preinstalled
@@ -204,11 +210,11 @@ jobs:
         run: npx playwright install --with-deps --only-shell chromium
       # No client build: Vite serves the client and the server readiness probe
       # hits /healthz, which does not need client/dist.
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           # outputFolder in playwright.config.ts resolves relative to that config's
           # directory, so the report lands under e2e/, not the repo root.
           path: e2e/playwright-report/
