@@ -45,7 +45,7 @@ const slow = { timeout: 60_000 };
 /**
  * Steering eases back to centre after a release rather than snapping, so the car keeps
  * turning briefly. Resolves with the state once the car moves between two reads without
- * turning.
+ * turning, or has stopped, which ends any turn too.
  */
 async function straightened(game: GameSeamFixture) {
   let last = await game.state();
@@ -55,7 +55,7 @@ async function straightened(game: GameSeamFixture) {
       last = await game.state();
       const moved =
         last.position.x !== previous.position.x || last.position.z !== previous.position.z;
-      return moved && Math.abs(last.heading - previous.heading) < 1e-6;
+      return last.speed === 0 || (moved && Math.abs(last.heading - previous.heading) < 1e-6);
     }, slow)
     .toBe(true);
   return last;
