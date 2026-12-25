@@ -25,7 +25,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     outputs:
       tests: ${{ steps.needed.outputs.tests }}
       e2e: ${{ steps.needed.outputs.e2e }}
@@ -38,8 +37,15 @@ jobs:
         run: .github/scripts/needed-jobs.sh | tee -a "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
+          # Also set when a PR is pushed to, where it means something else.
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+      # For the push to master that merges this PR. Only its name matters.
+      - if: ${{ github.base_ref == 'master' && steps.needed.outputs.tree }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-${{ steps.needed.outputs.tree }}
+          path: .github/scripts/needed-jobs.sh
+          overwrite: true
 
   js-tests:
     name: TypeScript typecheck + vitest
