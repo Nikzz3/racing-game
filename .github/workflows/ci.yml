@@ -9,6 +9,13 @@ on:
   pull_request:
     branches: ["**"]
 
+# A new push to a PR makes the run on its previous commit pointless. Pushes to master
+# are never cancelled: each commit there keeps its own result. A rerun gets a group of its
+# own, since it may be of an older commit and must not displace the newest one's run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}${{ github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Every job only reads the repo; none should hold a writable token, and test code
 # must not be able to lift credentials out of .git/config.
 permissions:
