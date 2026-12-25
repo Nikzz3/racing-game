@@ -59,7 +59,7 @@ below.
 | `--envs`              | int   | `8`            | Number of parallel environments (`SubprocVecEnv`).                          |
 | `--output`            | str   | `policy.json`  | Path to write the exported policy JSON.                                     |
 | `--progress`          | str   | *(none)*       | If set, write the reward log, eval laps, and plateau analysis to this path. |
-| `--eval-freq`         | int   | `200000`       | Run 5 Python-env eval laps every N timesteps.                              |
+| `--eval-freq`         | int   | `200000`       | Run a Python-env eval lap every N timesteps.                                |
 | `--plateau-window`    | int   | `5`            | Number of recent reward checkpoints inspected for a plateau.                |
 | `--plateau-threshold` | float | `1.5`          | Plateau triggers when the window varies by less than this percent.          |
 

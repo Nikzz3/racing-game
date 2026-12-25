@@ -18,6 +18,9 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     allowedHosts: [".kingfisher-pain.ts.net"],
+    // The e2e suite tests the files as they were when it started: an edit made meanwhile
+    // must not reload the pages under test, nor every worker's server watch the tree.
+    ...(process.env.VITE_NO_WATCH ? { watch: null, hmr: false } : {}),
     ...(clientPort ? { port: Number(clientPort), strictPort: true } : {}),
   },
   build: {
