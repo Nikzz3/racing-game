@@ -68,7 +68,15 @@ TRACK_SAMPLES = TRACKS["sunset-ridge"]
 STORMHAVEN_SAMPLES = TRACKS["stormhaven"]
 
 
+# The last search. A step ends where the next one starts, so it is usually asked again.
+_last_search = (None, None, None, None)
+
+
 def nearest_centerline(x, z, samples=TRACK_SAMPLES):
+    global _last_search
+    last_x, last_z, last_samples, found = _last_search
+    if samples is last_samples and x == last_x and z == last_z:
+        return found
     best = 0
     best_d2 = float("inf")
     for i, s in enumerate(samples):
@@ -78,7 +86,9 @@ def nearest_centerline(x, z, samples=TRACK_SAMPLES):
         if d2 < best_d2:
             best_d2 = d2
             best = i
-    return {"index": best, "dist": math.sqrt(best_d2)}
+    found = {"index": best, "dist": math.sqrt(best_d2)}
+    _last_search = (x, z, samples, found)
+    return found
 
 
 DIFFICULTY_PHYSICS = {

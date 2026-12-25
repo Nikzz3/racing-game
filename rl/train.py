@@ -32,7 +32,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 REWARD_LOG_EVERY = 50_000
-N_EVAL_LAPS = 5
 # Measured in the Node harness (issue #8).
 AUTOPILOT_BASELINE_S = 35.47
 
@@ -86,8 +85,9 @@ def export_policy(model, vec_env, output_path):
 
 
 def eval_policy_lap(model, vec_env):
-    """Mean lap time over N_EVAL_LAPS deterministic episodes from the fixed spawn,
-    as (mean_lap_time_s or None, laps_completed).
+    """Lap time in seconds of the deterministic policy from the fixed spawn, or None if
+    it does not finish. One lap is enough: spawn, policy and physics are all
+    deterministic, so every further lap would be the same one.
 
     Python-env physics is a proxy; the authoritative record comes from the Node
     harness (runPolicyLap against the real TypeScript CarPhysics).
@@ -95,28 +95,21 @@ def eval_policy_lap(model, vec_env):
     import numpy as np
     from env import TimeTrialEnv, TOTAL_TRACK_LENGTH, DT
 
-    lap_times = []
-    for _ in range(N_EVAL_LAPS):
-        eval_env = TimeTrialEnv(eval_mode=True, max_steps=36000)
-        obs, _ = eval_env.reset()
-        for step_count in range(1, eval_env.max_steps + 1):
-            # Normalize with VecNormalize's running statistics (clip_obs=5.0).
-            obs_norm = np.clip(
-                (obs - vec_env.obs_rms.mean) / np.sqrt(vec_env.obs_rms.var + 1e-8),
-                -5.0, 5.0,
-            )
-            action, _ = model.policy.predict(obs_norm[np.newaxis], deterministic=True)
-            obs, _, terminated, truncated, info = eval_env.step(action[0])
-            if info["progress"] >= TOTAL_TRACK_LENGTH:
-                lap_times.append(step_count * DT)
-                break
-            if terminated or truncated:
-                break
-        eval_env.close()
-
-    if not lap_times:
-        return None, 0
-    return sum(lap_times) / len(lap_times), len(lap_times)
+    eval_env = TimeTrialEnv(eval_mode=True, max_steps=36000)
+    obs, _ = eval_env.reset()
+    for step_count in range(1, eval_env.max_steps + 1):
+        # Normalize with VecNormalize's running statistics (clip_obs=5.0).
+        obs_norm = np.clip(
+            (obs - vec_env.obs_rms.mean) / np.sqrt(vec_env.obs_rms.var + 1e-8),
+            -5.0, 5.0,
+        )
+        action, _ = model.policy.predict(obs_norm[np.newaxis], deterministic=True)
+        obs, _, terminated, truncated, info = eval_env.step(action[0])
+        if info["progress"] >= TOTAL_TRACK_LENGTH:
+            return step_count * DT
+        if terminated or truncated:
+            return None
+    return None
 
 
 def train(
@@ -141,7 +134,7 @@ def train(
     plateau_at = None
 
     class PlateauCallback(BaseCallback):
-        """Logs mean episode reward every REWARD_LOG_EVERY steps and runs proxy eval laps every eval_freq steps."""
+        """Logs mean episode reward every REWARD_LOG_EVERY steps and runs a proxy eval lap every eval_freq steps."""
 
         _reward_last = 0
         _eval_last = 0
@@ -172,16 +165,15 @@ def train(
 
             if self.num_timesteps - self._eval_last >= eval_freq:
                 self._eval_last = self.num_timesteps
-                print(f"  [eval] Running {N_EVAL_LAPS} eval laps at {self.num_timesteps:,} steps…")
-                lap_s, n = eval_policy_lap(self.model, self.training_env)
-                if lap_s is not None:
-                    print(f"  [eval] mean lap = {lap_s:.2f} s  ({n} laps completed)")
-                else:
-                    print("  [eval] no laps completed yet")
+                lap_s = eval_policy_lap(self.model, self.training_env)
+                print(
+                    f"  [eval] lap = {lap_s:.2f} s" if lap_s is not None
+                    else "  [eval] no lap completed yet"
+                )
                 eval_laps.append({
                     "timesteps": self.num_timesteps,
                     "mean_lap_time_s": round(lap_s, 2) if lap_s is not None else None,
-                    "n_laps": n,
+                    "n_laps": 0 if lap_s is None else 1,
                 })
 
             return True

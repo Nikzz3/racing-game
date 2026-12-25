@@ -59,19 +59,23 @@ export function visibleSides(
         }
         const area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
         if (Math.abs(area) < 1e-9) continue;
-        const side = area > 0 ? "front" : "back";
-        const top = Math.min(VIEW_SIZE - 1, Math.floor(Math.max(...y)));
-        const right = Math.min(VIEW_SIZE - 1, Math.floor(Math.max(...x)));
-        for (let row = Math.max(0, Math.ceil(Math.min(...y))); row <= top; row++) {
-          for (let column = Math.max(0, Math.ceil(Math.min(...x))); column <= right; column++) {
+        const sideDepth = area > 0 ? depth.front : depth.back;
+        const sideNearest = area > 0 ? nearest.front : nearest.back;
+        // No spreads or keyed lookups from here down: they doubled the cost of a car.
+        const left = Math.max(0, Math.ceil(Math.min(x[0], x[1], x[2])));
+        const bottom = Math.max(0, Math.ceil(Math.min(y[0], y[1], y[2])));
+        const top = Math.min(VIEW_SIZE - 1, Math.floor(Math.max(y[0], y[1], y[2])));
+        const right = Math.min(VIEW_SIZE - 1, Math.floor(Math.max(x[0], x[1], x[2])));
+        for (let row = bottom; row <= top; row++) {
+          for (let column = left; column <= right; column++) {
             const b = ((column - x[0]) * (y[2] - y[0]) - (row - y[0]) * (x[2] - x[0])) / area;
             const c = ((x[1] - x[0]) * (row - y[0]) - (y[1] - y[0]) * (column - x[0])) / area;
             if (b < 0 || c < 0 || b + c > 1) continue;
             const distance = z[0] + b * (z[1] - z[0]) + c * (z[2] - z[0]);
             const pixel = row * VIEW_SIZE + column;
-            if (distance <= depth[side][pixel]) continue;
-            depth[side][pixel] = distance;
-            nearest[side][pixel] = triangle;
+            if (distance <= sideDepth[pixel]) continue;
+            sideDepth[pixel] = distance;
+            sideNearest[pixel] = triangle;
           }
         }
       }
