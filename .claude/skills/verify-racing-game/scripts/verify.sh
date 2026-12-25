@@ -106,6 +106,7 @@ cmd_up() {
   if [[ ${VERIFY_SEAM:-1} == 0 ]]; then
     touch "$RUN_DIR/no-seam"
   else
+    rm -f "$RUN_DIR/no-seam" # left by a slot that was killed
     start seam VITE_SERVER_PORT="$SERVER_PORT" npm run dev:e2e -w @racing/client -- \
       --port "$SEAM_PORT" --strictPort --host 127.0.0.1
   fi
