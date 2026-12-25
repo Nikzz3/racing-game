@@ -199,7 +199,6 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      backgroundThrottling: false,
       spellcheck: false,
       additionalArguments: [`--server-url=${serverUrl}`, `--app-version=${app.getVersion()}`],
     },
