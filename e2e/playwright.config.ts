@@ -32,6 +32,7 @@ function workerServers(worker: number): WebServer[] {
       command: `npm run dev:e2e -w @racing/client -- --port ${clientPort(worker)} --strictPort --host 127.0.0.1`,
       env: {
         VITE_SERVER_PORT: String(serverPort(worker)),
+        VITE_NO_WATCH: "1",
       },
       url: clientUrl(worker),
       stdout: "pipe",
