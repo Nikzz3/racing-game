@@ -36,6 +36,16 @@ if [[ -z ${VERIFY_PG_URL:-} && ! $ADMIN_HOST =~ ^(localhost|127\.0\.0\.1|::1|\[:
 fi
 DB_URL=$(node -e 'const u=new URL(process.argv[1]);u.pathname="/"+process.argv[2];console.log(u.toString())' "$ADMIN_URL" "$DB_NAME")
 
+# Software WebGL costs seven times the CPU and is slower, so render on the GPU where there is
+# one this user may use: any Mac, or Linux with a writable render node.
+gpu_usable() {
+  local node
+  [[ $(uname) == Darwin ]] && return
+  for node in /dev/dri/renderD*; do [[ -r $node && -w $node ]] && return; done
+  return 1
+}
+export VERIFY_GL=${VERIFY_GL:-$(gpu_usable && echo gpu || echo software)}
+
 export VERIFY_SLOT=$SLOT VERIFY_SERVER_PORT=$SERVER_PORT VERIFY_CLIENT_PORT=$CLIENT_PORT \
   VERIFY_SEAM_PORT=$SEAM_PORT VERIFY_DB_URL=$DB_URL VERIFY_EVIDENCE_ROOT=$EVIDENCE_ROOT \
   VERIFY_REPO=$REPO
@@ -45,6 +55,8 @@ pg() { node "$SKILL_DIR/scripts/pg.mjs" "$@"; }
 port_busy() { nc -z 127.0.0.1 "$1" >/dev/null 2>&1; }
 
 alive() { [[ -f "$RUN_DIR/$1.pid" ]] && kill -0 "$(cat "$RUN_DIR/$1.pid")" 2>/dev/null; }
+
+has_seam() { [[ ! -e "$RUN_DIR/no-seam" ]]; }
 
 # Start a command in its own process group (job control), so down can kill the whole tree.
 start() {
@@ -68,6 +80,7 @@ wait_for() { # name url timeout-seconds
   done
 }
 
+# VERIFY_SEAM=0 leaves the seam client out, for a journey that never opens it.
 cmd_up() {
   for name in server client seam; do
     if alive "$name"; then echo "verify: slot $SLOT is already up (run doctor, or down first)" >&2; exit 1; fi
@@ -78,8 +91,10 @@ cmd_up() {
       exit 1
     fi
   done
-  mkdir -p "$RUN_DIR"
   [[ -d "$REPO/node_modules" ]] || { echo "verify: run 'npm ci' first" >&2; exit 1; }
+  mkdir -p "$RUN_DIR"
+  # The servers run in process groups of their own, so they outlive an interrupted `up`.
+  trap 'cmd_down; exit 143' INT TERM
 
   # Every up starts from an empty database; the server creates the schema on boot.
   pg admin "$ADMIN_URL" "DROP DATABASE IF EXISTS $DB_NAME WITH (FORCE)"
@@ -88,28 +103,34 @@ cmd_up() {
   start server DATABASE_URL="$DB_URL" PORT="$SERVER_PORT" npm run start -w @racing/server
   start client VITE_SERVER_PORT="$SERVER_PORT" npm run dev -w @racing/client -- \
     --port "$CLIENT_PORT" --strictPort --host 127.0.0.1
-  start seam VITE_SERVER_PORT="$SERVER_PORT" npm run dev:e2e -w @racing/client -- \
-    --port "$SEAM_PORT" --strictPort --host 127.0.0.1
+  if [[ ${VERIFY_SEAM:-1} == 0 ]]; then
+    touch "$RUN_DIR/no-seam"
+  else
+    rm -f "$RUN_DIR/no-seam" # left by a slot that was killed
+    start seam VITE_SERVER_PORT="$SERVER_PORT" npm run dev:e2e -w @racing/client -- \
+      --port "$SEAM_PORT" --strictPort --host 127.0.0.1
+  fi
   git -C "$REPO" rev-parse --short HEAD >"$RUN_DIR/rev"
   date +%s >"$RUN_DIR/started"
 
   # /healthz only answers after the schema exists and the server listens.
   wait_for server "http://127.0.0.1:$SERVER_PORT/healthz" 60 || { cmd_down; exit 1; }
   wait_for client "http://127.0.0.1:$CLIENT_PORT/" 60 || { cmd_down; exit 1; }
-  wait_for seam "http://127.0.0.1:$SEAM_PORT/" 60 || { cmd_down; exit 1; }
-  echo "verify: ready slot $SLOT — client http://127.0.0.1:$CLIENT_PORT seam http://127.0.0.1:$SEAM_PORT server ws://127.0.0.1:$SERVER_PORT db $DB_NAME"
+  has_seam && { wait_for seam "http://127.0.0.1:$SEAM_PORT/" 60 || { cmd_down; exit 1; }; }
+  trap - INT TERM
+  echo "verify: ready slot $SLOT — client http://127.0.0.1:$CLIENT_PORT seam $(has_seam && echo "http://127.0.0.1:$SEAM_PORT" || echo off) server ws://127.0.0.1:$SERVER_PORT db $DB_NAME"
 }
 
 cmd_doctor() {
   local ok=1
   check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; ok=0; fi; }
   echo "slot $SLOT: server $SERVER_PORT, client $CLIENT_PORT, seam $SEAM_PORT, db $DB_NAME"
-  for name in server client seam; do check "$name process alive (pidfile)" "alive $name"; done
+  for name in server client $(has_seam && echo seam); do check "$name process alive (pidfile)" "alive $name"; done
   check "server /healthz answers ok" \
     "[[ \$(curl -fsS http://127.0.0.1:$SERVER_PORT/healthz 2>/dev/null) == ok ]]"
   check "client serves Sunset Ridge Racing" \
     "curl -fsS http://127.0.0.1:$CLIENT_PORT/ 2>/dev/null | grep -q '<title>Sunset Ridge Racing</title>'"
-  check "seam client serves Sunset Ridge Racing" \
+  ! has_seam || check "seam client serves Sunset Ridge Racing" \
     "curl -fsS http://127.0.0.1:$SEAM_PORT/ 2>/dev/null | grep -q '<title>Sunset Ridge Racing</title>'"
   check "database $DB_NAME has the schema" \
     "pg query \"SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name IN ('rooms','best_laps','replays','daily_laps')\" 2>/dev/null | grep -q '\"n\": 4'"
@@ -161,7 +182,23 @@ cmd_smoke() {
   return "$code"
 }
 
-# Every journey (or the ones named) at once, each on its own slot: up, run, down.
+# How many journeys this machine can run at once without starving their servers, five at
+# most. Measured on `rooms` (8 cores, Intel GPU): 2 cores and 2.2 GB on the GPU, 5 cores
+# with software WebGL.
+journeys_that_fit() {
+  local cores fit free
+  cores=$(getconf _NPROCESSORS_ONLN)
+  fit=$((cores / ($([[ $VERIFY_GL == gpu ]] && echo 2 || echo 5))))
+  if [[ -r /proc/meminfo ]]; then
+    free=$(awk '/^MemAvailable/ { print int($2 / 1048576 / 2.5) }' /proc/meminfo)
+    ((free < fit)) && fit=$free
+  fi
+  ((fit > 5)) && fit=5
+  ((fit < 1)) && fit=1
+  echo "$fit"
+}
+
+# Every journey (or the ones named), each on its own slot: up, run, down.
 cmd_all() {
   local journeys=("$@") out="$EVIDENCE_ROOT/.all"
   if ((${#journeys[@]} == 0)); then
@@ -169,24 +206,46 @@ cmd_all() {
       [[ $(basename "$file") == lib.mjs ]] || journeys+=("$(basename "$file" .mjs)")
     done
   fi
+  # One heavy job at a time on this machine: every project here takes this lock, so do not
+  # hold it around this script. Stock macOS has no flock, so there it is up to you.
+  if command -v flock >/dev/null; then
+    exec 9>>"${XDG_RUNTIME_DIR:-/tmp}/heavy-job.lock"
+    flock -n 9 || { echo "verify: waiting for another heavy job on this machine"; flock 9; }
+  fi
+  local parallel=${VERIFY_PARALLEL:-$(journeys_that_fit)}
+  echo "verify: ${#journeys[@]} journeys, $parallel at a time, $VERIFY_GL WebGL"
   rm -rf "$out"; mkdir -p "$out"
-  local start slot code=0
+  local start slot code=0 batch
   # Ten slots, so ten journeys at a time: the next batch reuses them once all are down.
   for ((start = 0; start < ${#journeys[@]}; start += 10)); do
     slot=0
+    # In a process group of its own, so an interrupt reaches every journey, and in the
+    # background, so it does so at once. Each then takes its own slot down.
+    set -m
     for journey in "${journeys[@]:start:10}"; do echo "$slot $journey"; slot=$((slot + 1)); done |
-      xargs -P "${VERIFY_PARALLEL:-5}" -L 1 "$0" _one || code=$?
+      xargs -P "$parallel" -L 1 "$0" _one 9>&- &
+    batch=$(jobs -p %%)
+    set +m
+    trap 'trap "" INT TERM; echo "verify: interrupted, taking the slots down" >&2
+      kill -TERM -- "-$batch"; while kill -0 -- "-$batch" 2>/dev/null; do sleep 0.2; done; exit 143' INT TERM
+    wait "$!" || code=$?
+    trap - INT TERM
   done
   echo "verify: journey output in $out/<journey>.log, evidence in $EVIDENCE_ROOT"
   return "$code"
 }
 
 cmd_one() { # slot journey — one line of cmd_all
-  local slot=$1 journey=$2 out="$EVIDENCE_ROOT/.all/$2.log" code=0 t=$SECONDS
+  local slot=$1 journey=$2 out="$EVIDENCE_ROOT/.all/$2.log" code=0 t=$SECONDS seam=0
+  # Any quoted "seam" counts: a needless client costs memory, a missing one the journey.
+  ! grep -qE "[\"'\`]seam[\"'\`]" "$SKILL_DIR/journeys/$journey.mjs" || seam=1
+  # An interrupt also ends the step in progress; stay alive to take the slot down after it.
+  trap 'code=143' INT TERM
   # Only tear down a slot this call brought up: a refused `up` means someone else's instance
   # holds it, and a failed start has already cleaned up after itself.
-  if VERIFY_SLOT=$slot "$0" up >"$out" 2>&1; then
-    VERIFY_SLOT=$slot "$0" run "$journey" >>"$out" 2>&1 || code=$?
+  if VERIFY_SLOT=$slot VERIFY_SEAM=$seam VITE_NO_WATCH=1 "$0" up >"$out" 2>&1; then
+    ((code)) || VERIFY_SLOT=$slot "$0" run "$journey" >>"$out" 2>&1 || code=$?
+    trap '' INT TERM
     VERIFY_SLOT=$slot "$0" down >>"$out" 2>&1 || true
   else
     code=1
