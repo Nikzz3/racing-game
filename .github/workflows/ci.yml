@@ -55,6 +55,19 @@ jobs:
       # bundles (the web client and the desktop app's relative-base build) still build.
       - run: npm run build
       - run: npm run desktop:build
+      # The Python physics port is checked against trajectories generated from the
+      # TypeScript, so it needs the Node install above: a job of its own spent a minute
+      # setting up for five seconds of tests. It reports even when a step above failed.
+      - uses: actions/setup-python@v7
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.11"
+      - name: Install RL package with test dependencies
+        if: ${{ !cancelled() }}
+        run: pip install -e "./rl[dev]"
+      - name: Run golden fidelity tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest rl/tests/ -v
 
   e2e:
     name: Playwright e2e tests
@@ -126,24 +139,3 @@ jobs:
           # directory, so the report lands under e2e/, not the repo root.
           path: e2e/playwright-report/
           retention-days: 7
-
-  python-golden-tests:
-    name: Python physics golden tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-      - name: Install RL package with test dependencies
-        run: pip install -e "./rl[dev]"
-      - name: Run golden fidelity tests
-        run: python -m pytest rl/tests/ -v
