@@ -140,7 +140,8 @@ of real time. The server times laps off its own wall clock and rejects a faster-
 replay as implausible. Fold assertions that need a server-accepted lap into the existing
 full-lap spec before adding another.
 
-CI runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two multiplayer
+CI splits the suite over two runners (`--shard=1/2` and `2/2`), each with its own database.
+Each runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two multiplayer
 journeys overlap. Each driver gets a separate browser so one driver's race cannot block
 the other's WebGL startup in a shared GPU process. CI also skips the wrapper's throwaway
 container in favour of a Postgres 17 service container that starts before
