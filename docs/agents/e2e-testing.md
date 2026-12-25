@@ -56,7 +56,11 @@ The Playwright project runs with `reducedMotion: "reduce"` and a 640×480 viewpo
 canvas cost under software WebGL scales with pixels. A test that asserts layout or
 captures a screenshot sets its own viewport.
 
-The Chromium project also launches with `--enable-unsafe-swiftshader --use-gl=angle
+On Linux the suite renders on the GPU when you may write to a `/dev/dri/renderD*` node.
+Elsewhere, and in CI, it uses software WebGL. Before blaming CI for a failure you cannot
+reproduce, rerun that spec with `E2E_GL=software`: it is much slower and takes every core.
+
+For software WebGL, Chromium launches with `--enable-unsafe-swiftshader --use-gl=angle
 --use-angle=swiftshader-webgl`. There is no GPU in CI, and Chromium's
 `docs/gpu/swiftshader.md` deprecates the silent WebGL-to-SwiftShader fallback ("WebGL
 context creation will soon fail instead of falling back to SwiftShader"), naming that

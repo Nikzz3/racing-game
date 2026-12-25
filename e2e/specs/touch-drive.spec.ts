@@ -103,7 +103,8 @@ test("drives with a pedal and the steering slider held at once", async ({ page, 
   await expect(gas).not.toHaveClass(/\bpressed\b/);
   await expect.poll(async () => Math.abs(await knobOffset(steer, knob))).toBeLessThan(1);
   const released = await straightened(game);
-  await expect.poll(speed, slow).toBeLessThan(released.speed - 2);
+  // At a full frame rate the car may already have all but stopped by then.
+  await expect.poll(speed, slow).toBeLessThan(Math.max(released.speed - 2, 0.1));
   expect(await heading()).toBeCloseTo(released.heading, 6);
 
   // BRAKE held past a standstill reverses, which coasting alone never does.
