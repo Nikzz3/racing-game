@@ -261,6 +261,7 @@ export class RacingApp {
         this.returnToLobby();
         return;
       case "error": {
+        this.net.replayError(message.message);
         const wasJoining = this.joining;
         this.setJoining(false);
         // How the server turns down a createRoom, joinRoom or joinDaily.

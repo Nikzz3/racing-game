@@ -229,7 +229,8 @@ function done(): boolean {
   // Out of the Race this car was on the Grid of: finished, knocked out or DNF.
   if (race && me && me.status !== "racing" && race.phase !== "countdown") {
     if (RACE_ONLY) return true;
-    if (laps < LAPS) fail(`race ended after ${laps}/${LAPS} laps`);
+    // Race progress can arrive before the database write and final lap broadcast.
+    if (me.laps < LAPS && laps < LAPS) fail(`race ended after ${me.laps}/${LAPS} laps`);
   }
   if (RACE_ONLY || laps < LAPS || (race && me?.status === "racing")) return false;
   // A drive lap is persisted after the lap message: stay for its Standings (none ever come

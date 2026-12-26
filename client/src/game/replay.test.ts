@@ -44,7 +44,7 @@ vi.mock("./car", () => ({
 }));
 
 import { animateCar, createCarMesh, disposeCarMesh } from "./car";
-import { createScene, disposeWorld } from "./scene";
+import { createScene, disposeWorld, renderWorld } from "./scene";
 import { ReplayViewer } from "./replay";
 import { pacerPoseAt } from "./pacer";
 import { capPixelRatio, renderQuality } from "./quality";
@@ -111,6 +111,28 @@ describe("ReplayViewer variant", () => {
 
 describe("ReplayViewer lifecycle", () => {
   const frame = captureFrames(7);
+
+  it("keeps playing after a failed lighting bake and exits on consecutive draw failures", () => {
+    const close = vi.fn();
+    const failure = new Error("probe");
+    const fail = () => {
+      throw failure;
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    new ReplayViewer(document.body, "Ava", "sunset-ridge", 1000, FRAMES, "taxi", close);
+    vi.mocked(renderWorld).mockImplementationOnce(fail);
+    frame(0);
+    frame(500);
+    expect(renderWorld).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createCarMesh).mock.results[0].value.position.x).toBe(2.5);
+    vi.mocked(renderWorld).mockImplementationOnce(fail).mockImplementationOnce(fail);
+    frame(600);
+    expect(close).not.toHaveBeenCalled();
+    frame(700);
+    expect(close).toHaveBeenCalledOnce();
+    expect(disposeWorld).toHaveBeenCalledOnce();
+    expect(() => frame(800)).toThrow("No requested frame");
+  });
 
   it("does not spend time before the tab first becomes visible", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

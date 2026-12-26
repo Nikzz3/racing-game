@@ -426,16 +426,35 @@ describe("Replays opened from the Lobby", () => {
       expect(replays).toEqual([{ disposed: false }]);
     },
   );
-  it("discards ambiguous untagged replies across a view change", async () => {
-    new RacingApp(document.body);
-    lobby.onReplay("Ana", "sunset-ridge", "easy");
-    deliver({ type: "left" });
-    lobby.onReplay("Ana", "sunset-ridge", "hard");
-    deliver(replay);
-    deliver(replay);
-    await settle();
-    expect(replays).toHaveLength(0);
-  });
+  it.each(["No replay available for Ana", "Replay is temporarily unavailable"])(
+    "accepts a legacy retry after %s",
+    async (message) => {
+      new RacingApp(document.body);
+      lobby.onReplay("Ana", "sunset-ridge", "medium");
+      deliver({ type: "error", message });
+      lobby.onReplay("Ana", "sunset-ridge", "medium");
+      deliver(replay);
+      await settle();
+      expect(replays).toHaveLength(1);
+    },
+  );
+  it.each([replay, { type: "error", message: "Replay is temporarily unavailable" } as const])(
+    "discards an ambiguous legacy batch across a view change, then accepts a retry after $type",
+    async (first) => {
+      new RacingApp(document.body);
+      lobby.onReplay("Ana", "sunset-ridge", "easy");
+      deliver({ type: "left" });
+      lobby.onReplay("Ana", "sunset-ridge", "hard");
+      deliver(first);
+      deliver(replay);
+      await settle();
+      expect(replays).toHaveLength(0);
+      lobby.onReplay("Ana", "sunset-ridge", "hard");
+      deliver(replay);
+      await settle();
+      expect(replays).toHaveLength(1);
+    },
+  );
   it("keep playing when the connection drops", async () => {
     new RacingApp(document.body);
     lobby.onReplay("Ana", "sunset-ridge", "medium");

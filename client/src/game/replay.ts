@@ -91,6 +91,7 @@ export class ReplayViewer {
   private readonly totalText: string;
   private readonly pose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private animationFrame = 0;
+  private retryingDraw = false;
   private running = true;
   private resizePending = false;
   private previous: number | null = null;
@@ -226,7 +227,19 @@ export class ReplayViewer {
     }
     const { x, z } = this.carMesh.position;
     updateSun(this.bundle, x, z);
-    renderWorld(this.bundle);
+    try {
+      renderWorld(this.bundle);
+      this.retryingDraw = false;
+    } catch (error) {
+      // A failed lighting bake leaves the scene ready to retry on the next frame.
+      console.warn("Replay draw failed", error);
+      if (this.retryingDraw) {
+        this.dispose();
+        this.onClose();
+        return;
+      }
+      this.retryingDraw = true;
+    }
     this.animationFrame = requestAnimationFrame(this.frame);
   };
 
