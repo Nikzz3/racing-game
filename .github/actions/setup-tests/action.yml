@@ -1,0 +1,70 @@
+name: Set up racing tests
+description: Start a disposable Postgres 17 while restoring dependencies on GitHub-hosted Ubuntu
+inputs:
+  browser:
+    description: Install Playwright's Chromium shell
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # A service container would block all the steps below until it was healthy.
+    - name: Start Postgres
+      shell: bash
+      run: |
+        docker run -d --name racing-postgres -p 127.0.0.1:5432:5432 \
+          -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=racing_test \
+          postgres:17-alpine > "$RUNNER_TEMP/postgres.log" 2>&1 &
+
+    - uses: actions/setup-node@v7
+      id: node
+      with:
+        node-version-file: .nvmrc
+        # We only need npm's download cache if node_modules misses.
+        package-manager-cache: false
+    - id: deps
+      shell: bash
+      # A desktop release changes the workspace version without changing dependencies.
+      run: |
+        echo "modules=$(jq 'del(.packages.desktop.version)' package-lock.json | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
+        echo "playwright=$(jq -r '.packages["node_modules/playwright-core"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: modules
+      with:
+        path: |
+          node_modules
+          */node_modules
+        key: node-modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ steps.deps.outputs.modules }}
+    - if: steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: npm-${{ runner.os }}-${{ steps.deps.outputs.modules }}
+    - if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci
+
+    - if: inputs.browser == 'true'
+      uses: actions/cache@v4
+      id: playwright
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ steps.deps.outputs.playwright }}
+    - if: inputs.browser == 'true' && steps.playwright.outputs.cache-hit != 'true'
+      shell: bash
+      run: npx playwright install --with-deps --only-shell chromium
+
+    # Only the final server listens on TCP. The temporary one used for initdb
+    # would pass a socket probe and then disconnect the first test.
+    - name: Wait for Postgres
+      shell: bash
+      run: |
+        for attempt in {1..60}; do
+          if docker exec racing-postgres pg_isready -h 127.0.0.1 -U postgres -d racing_test; then
+            exit 0
+          fi
+          sleep 1
+        done
+        cat "$RUNNER_TEMP/postgres.log"
+        docker logs racing-postgres
+        exit 1
