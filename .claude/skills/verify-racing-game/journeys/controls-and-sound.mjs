@@ -1,7 +1,5 @@
 // features/controls-and-sound.md — keyboard, touch and gamepad driving on the real build, and
 // the Lobby/HUD sound controls with the race's audio output read on a seam page.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { expect, journey } from "../scripts/harness.mjs";
 import { createRoom, joinRoom, openLobby, openSetupTab, standings, uid } from "./lib.mjs";
 
@@ -127,20 +125,6 @@ async function straightLine(j, page, chord = 12) {
     drift: wrap(h(points[1], points[2]) - h(points[0], points[1])),
     ahead: { x: (points[2].x - points[0].x) / length, z: (points[2].z - points[0].z) / length },
   };
-}
-
-/** Client→server messages of `type` a player sent (the harness's ws log, outgoing side). */
-function sent(j, player, type) {
-  try {
-    return readFileSync(join(j.env.evidenceDir, `${player}-ws.jsonl`), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .filter((m) => m.dir === "out" && m.type === type)
-      .map((m) => JSON.parse(m.payload));
-  } catch {
-    return [];
-  }
 }
 
 /** Real touch input through CDP: every event lists all fingers still down; touchEnd lifts all. */
@@ -279,7 +263,7 @@ await journey("controls-and-sound", async (j) => {
       j.expect(distance(await mapPos(driverDot(a)), spawn)).toBeGreaterThan(10);
       await a.keyboard.press("r");
       await backOnGrid(a, spawn);
-      j.expect(sent(j, "a", "respawn").length).toBeGreaterThanOrEqual(1);
+      j.expect(j.sent("a", "respawn").length).toBeGreaterThanOrEqual(1);
       await j.shot("a", "05-a-respawned");
     },
   );
@@ -462,7 +446,7 @@ await journey("controls-and-sound", async (j) => {
       .toBeLessThan(8);
     await setPad({});
     await j.expect(g.locator(".hud-speed .speed-value")).toHaveText("0", slow);
-    j.expect(sent(j, "g", "respawn").length).toBeGreaterThanOrEqual(1);
+    j.expect(j.sent("g", "respawn").length).toBeGreaterThanOrEqual(1);
     await j.shot("g", "18-g-respawned");
   });
 

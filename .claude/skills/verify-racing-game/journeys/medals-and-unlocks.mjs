@@ -77,7 +77,9 @@ await journey("medals-and-unlocks", async (j) => {
     const board = after.standings.find(
       (s) => s.track === "sunset-ridge" && s.difficulty === "medium",
     );
-    j.expect(board?.bestMs).not.toBeNull();
+    j.expect(after.name).toBe(DRIVER);
+    j.expect(Number.isFinite(board?.bestMs)).toBe(true);
+    j.expect(board.bestMs).toBeGreaterThan(0);
     j.expect(await bot.done).toBe(0);
     return lap;
   };
@@ -90,6 +92,16 @@ await journey("medals-and-unlocks", async (j) => {
         .expect(card(a, variant).locator(".garage-card-lock"))
         .toContainText(`Locked. Earn ${tier === "Author" ? "an" : "a"} ${tier} medal to unlock`);
     }
+    const lock = card(a, "sedan-sports").locator(".garage-card-lock");
+    for (const width of [700, 701]) {
+      await a.setViewportSize({ width, height: 720 });
+      await j.expect(lock).toBeVisible();
+      await j.expect(lock.locator(".lock-icon")).toBeVisible();
+      await j
+        .expect(lock.locator(".garage-card-badge"))
+        .toHaveCSS("display", width === 700 ? "none" : "block");
+    }
+    await a.setViewportSize({ width: 1280, height: 720 });
     await card(a, "sedan-sports").click();
     await j.expect(selectCarButton(a)).toBeDisabled();
     await j.expect(a.locator(".car-lock-note")).toHaveText("Earn a Bronze medal to unlock");

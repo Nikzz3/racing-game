@@ -1,3 +1,4 @@
+import { CarPhysics } from "./physics";
 import { describe, expect, it } from "vitest";
 import {
   GRID_SIZE,
@@ -84,7 +85,12 @@ describe("the car a Spectator watches", () => {
 function gridPosition(track: Track, slot: number): { x: number; z: number } {
   const { sample, offset } = gridSlot(track, slot);
   const { x, z, dirX, dirZ } = track.samples[sample];
-  return { x: x - dirZ * offset, z: z + dirX * offset };
+  const car = new CarPhysics("medium", track.samples);
+  car.spawnAtSample(sample, offset);
+  expect(car.x).toBeCloseTo(x - dirZ * offset);
+  expect(car.z).toBeCloseTo(z + dirX * offset);
+  expect(car.heading).toBeCloseTo(Math.atan2(dirX, dirZ));
+  return car;
 }
 
 describe("gridSlot", () => {

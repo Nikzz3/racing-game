@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as THREE from "three";
-import { pacerCheckpointTimes, type ReplayFrame } from "@racing/shared";
+import { TRACKS, recordedLapTimes, pacerCheckpointTimes, type ReplayFrame } from "@racing/shared";
 
 vi.mock("./car", async (importOriginal) => {
   const original = await importOriginal<typeof import("./car")>();
@@ -27,7 +27,7 @@ const frames: ReplayFrame[] = [
 
 describe("pacerPoseAt", () => {
   it("returns null when frames are empty", () => {
-    expect(pacerPoseAt([], null, 100)).toBeNull();
+    expect(pacerPoseAt([], 0, 100)).toBeNull();
   });
 
   it("returns null when startMs is null", () => {
@@ -50,7 +50,27 @@ describe("pacerPoseAt", () => {
   });
 });
 
+describe.each(TRACKS)("live Pacer deltas on $name", (track) => {
+  it.each([-9, 9])("keeps intermediate splits from a %i m start", (offset) => {
+    const [line, ...rest] = track.checkpoints;
+    const lap: ReplayFrame[] = [line, ...rest, line].map(({ x, z }, i) => [5000 * i, x, z, 0, 0]);
+    lap[0][1] += line.dirX * 0.1 - offset * line.dirZ;
+    lap[0][2] += line.dirZ * 0.1 + offset * line.dirX;
+    const times = recordedLapTimes(lap, track);
+    expect(times[0]).toBe(0);
+    for (let i = 1; i < times.length; i++) {
+      expect(pacerDelta(times, i, 5000 * i + 1000)).toBeGreaterThanOrEqual(1000);
+      expect(pacerDelta(times, i, 5000 * i - 2000)).toBeLessThan(0);
+    }
+    lap[0][0] = 100;
+    expect(recordedLapTimes(lap, track)).toEqual(pacerCheckpointTimes(lap, track.checkpoints));
+  });
+});
+
 describe("pacerCheckpointTimes", () => {
+  it("counts a frame exactly on the live gate radius", () => {
+    expect(pacerCheckpointTimes([[0, 8, 0, 0, 0]], [{ x: 0, z: 0 }])).toEqual([0]);
+  });
   it("returns an array of nulls when frames are empty", () => {
     const cps = [
       { x: 0, z: 0 },

@@ -121,6 +121,7 @@ await journey("records-and-replays", async (j) => {
       await provePlayback("03");
       await exitReplay();
       // Computed client-side and never persisted: nothing came from the server, no AI row.
+      j.expect(j.received("r", "welcome").length).toBeGreaterThan(0);
       j.expect(j.received("r", "replay")).toHaveLength(0);
       j.expect(await j.sql("SELECT name FROM replays WHERE name <> $1", [DRIVER])).toHaveLength(0);
     },

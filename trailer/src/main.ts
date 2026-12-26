@@ -2,6 +2,7 @@ import "../../client/src/style.css";
 import "../../client/src/ui/medals.css";
 import { FPS, Reel, load } from "./film";
 import { HEIGHT, WIDTH } from "./post";
+import { streamFrames } from "./stream";
 import { SHOTS } from "./shots";
 
 let reel: Reel | null = null;
@@ -40,21 +41,9 @@ const film = {
   },
   /** Renders the whole shot, streaming each frame in order to the encoder while the next one renders. */
   async run(frames: number, quality: number, port: number) {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
-    await new Promise((open) => (socket.onopen = open));
-    const started = performance.now();
-    let taken: Promise<unknown> = Promise.resolve();
-    for (let i = 0; i < frames; i++) {
-      const pixels = reel!.frame(i, quality);
-      await taken;
-      taken = new Promise((next) => (socket.onmessage = next));
-      socket.send(pixels as Uint8Array<ArrayBuffer>);
-      // Yield, so the upload runs while the GPU works on the next frame.
-      await new Promise((next) => setTimeout(next, 0));
-    }
-    await taken;
-    socket.close();
-    return performance.now() - started;
+    return streamFrames(new WebSocket(`ws://127.0.0.1:${port}`), frames, (i) =>
+      reel!.frame(i, quality),
+    );
   },
   still(index: number, quality: number, type = "image/jpeg"): string {
     const pixels = reel!.frame(index, quality);

@@ -1,4 +1,5 @@
 // Renders the trailer's shots: node render.mjs <stills|video|hud|log> [--shots a,b] [--quality 1] [--at 0,0.5,1]
+import { encodeFrames } from "./encoder.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -18,6 +19,8 @@ const { positionals, values } = parseArgs({
   },
 });
 const mode = positionals[0] ?? "stills";
+if (!["stills", "video", "hud", "log"].includes(mode))
+  throw new Error("Unknown render mode: " + mode);
 const quality = Number(values.quality);
 const out = (...parts) => {
   const dir = resolve(root, "dist", ...parts.slice(0, -1));
@@ -35,15 +38,29 @@ const frames = new WebSocketServer({
   maxPayload: 1 << 25,
   perMessageDeflate: false,
 });
-frames.on("connection", (socket) =>
-  socket.on("message", (pixels) =>
-    encoder.stdin.write(pixels, () => {
-      // Frames are external memory, which Node is in no hurry to give back.
+frames.on("connection", (socket) => {
+  const child = encoder;
+  if (!child) {
+    socket.close();
+    return;
+  }
+  let index = 0;
+  socket.on("error", (error) => child.stdin.destroy(error));
+  socket.on("message", (pixels) => {
+    if (child !== encoder || !child.stdin.writable) {
+      socket.close();
+      return;
+    }
+    child.stdin.write(pixels, (error) => {
+      if (error) {
+        socket.terminate();
+        return;
+      }
       if (++received % 8 === 0) globalThis.gc?.();
-      socket.send("next");
-    }),
-  ),
-);
+      socket.send(String(index++));
+    });
+  });
+});
 const server = await createServer({
   configFile: resolve(root, "vite.config.mjs"),
   server: { port: 5290, strictPort: false },
@@ -126,17 +143,17 @@ try {
           .concat(partial),
         { stdio: ["pipe", "inherit", "inherit"] },
       );
-      const done = new Promise((resolve, reject) =>
-        encoder.on("close", (code) =>
-          code ? reject(new Error(`ffmpeg exited ${code}`)) : resolve(),
-        ),
-      );
-      const ms = await page.evaluate(
-        ([n, q, port]) => window.film.run(n, q, port),
-        [shot.frames, quality, frames.address().port],
-      );
-      encoder.stdin.end();
-      await done;
+      let ms;
+      try {
+        ms = await encodeFrames(encoder, () =>
+          page.evaluate(
+            ([n, q, port]) => window.film.run(n, q, port),
+            [shot.frames, quality, frames.address().port],
+          ),
+        );
+      } finally {
+        encoder = null;
+      }
       renameSync(partial, file);
       console.log(`${shot.id}: ${shot.frames} frames, ${(ms / shot.frames).toFixed(0)} ms/frame`);
     }
@@ -145,6 +162,8 @@ try {
   failed = true;
   console.error(error);
 } finally {
+  for (const socket of frames.clients) socket.terminate();
+  frames.close();
   await browser.close();
   await server.close();
 }

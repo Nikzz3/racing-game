@@ -48,6 +48,8 @@ describe("DailyBanner", () => {
     const introHeading = parent.querySelector(".daily-track");
     const firstRow = parent.querySelector(".daily-top li");
 
+    expect(introHeading?.textContent).toContain("Sunset Ridge");
+    expect(firstRow?.textContent).toContain("Ana");
     banner.setBoard(structuredClone(board));
     expect(parent.querySelector(".daily-track")).toBe(introHeading);
     expect(parent.querySelector(".daily-top li")).toBe(firstRow);

@@ -119,6 +119,7 @@ describe("legacy replay wire compatibility", () => {
     });
     client.message({
       type: "getReplay",
+      requestId: 27,
       name: LEGACY_RECORD.name,
       track: "stormhaven",
       difficulty: "hard",
@@ -126,6 +127,7 @@ describe("legacy replay wire compatibility", () => {
     await vi.waitFor(() =>
       expect(client.messages).toContainEqual({
         type: "replay",
+        requestId: 27,
         name: LEGACY_RECORD.name,
         track: "stormhaven",
         timeMs: LEGACY_RECORD.time_ms,
@@ -185,8 +187,7 @@ describe("connection initialization", () => {
     client.message({ type: "createRoom", roomName: "Dusk" });
     client.close();
     finishWelcome([]);
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((done) => setImmediate(done));
     expect(application.rooms.list()).toEqual([]);
     expect(client.messages).toEqual([]);
   });
@@ -524,7 +525,7 @@ async function enter(client: ClientSocket, message: ClientMessage) {
 function driveLap(client: ClientSocket, stepMs: number) {
   const clock = vi.spyOn(Date, "now");
   const gates = SUNSET_RIDGE.checkpoints;
-  let now = 0;
+  let now = Date.now();
   for (const gate of [...gates, gates[0]]) {
     clock.mockReturnValue((now += stepMs));
     client.message({ type: "state", x: gate.x, y: 0, z: gate.z, rot: 0, speed: 0 });
@@ -638,7 +639,7 @@ describe("standings", () => {
     driveLap(driver, 100);
     expect(driver.messages.at(-1)).toMatchObject({ type: "lap", name: "Ava" });
     // Let any persistence job run: every mock resolves within this macrotask.
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((done) => setImmediate(done));
     expect(submitLap).not.toHaveBeenCalled();
     expect(standings).not.toHaveBeenCalled();
   });
@@ -704,6 +705,111 @@ describe("lobby broadcasts", () => {
 });
 
 describe("leaderboard caching", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(10000);
+  });
+  it("welcomes once on an initial outage, then retries the board", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(topEntries).mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+    const app = new RacingApplication();
+    const first = await connect(app, "Ava");
+    expect(first.messages).toMatchObject([{ type: "welcome", leaderboard: [] }]);
+    await connect(app, "Ben");
+    expect(topEntries).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not announce a saved best when persistence fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(topEntries).mockResolvedValue([]);
+    vi.mocked(submitLap).mockRejectedValueOnce(new Error("write"));
+    const app = new RacingApplication();
+    const driver = await connect(app, "Ava");
+    await enter(driver, DUSK);
+    driveLap(driver, 5000);
+    await new Promise((done) => setImmediate(done));
+    expect(received(driver).map((m) => m.type)).toEqual(["joined", "lap"]);
+    expect(standings).not.toHaveBeenCalled();
+    expect(topEntries).toHaveBeenCalledOnce();
+  });
+  it.each(["resolve", "reject"])("supersedes an expired welcome read on %s", async (outcome) => {
+    const updated = [
+      {
+        name: "Ava",
+        timeMs: 60000,
+        date: "2026-10-05",
+        hasReplay: true,
+        difficulty: "medium" as const,
+        track: "sunset-ridge" as const,
+      },
+    ];
+    let resolve!: (value: typeof updated) => void, reject!: (error: Error) => void;
+    const promise = new Promise<typeof updated>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    const pending = { promise, resolve, reject };
+    vi.mocked(topEntries)
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(updated);
+    vi.mocked(standings).mockResolvedValue([]);
+    vi.mocked(submitLap).mockResolvedValue(true);
+    const app = new RacingApplication();
+    await app.load();
+    vi.mocked(Date.now).mockReturnValue(10499);
+    const driver = await connect(app, "Ava");
+    await enter(driver, DUSK);
+    expect(topEntries).toHaveBeenCalledTimes(1);
+    vi.mocked(Date.now).mockReturnValue(10500);
+    const waiting = [new ClientSocket(), new ClientSocket()];
+    waiting.forEach((c) => app.connect(c.socket));
+    expect(topEntries).toHaveBeenCalledTimes(2);
+    driveLap(driver, 5000);
+    await vi.waitFor(() => expect(driver.messages.at(-1)?.type).toBe("standings"));
+    if (outcome === "reject") pending.reject(new Error("obsolete"));
+    else pending.resolve([]);
+    await new Promise((done) => setImmediate(done));
+    for (const c of waiting) {
+      expect(c.messages.map((m) => m.type)).toEqual(["leaderboard", "welcome"]);
+      expect(c.messages.at(-1)?.leaderboard).toEqual(updated);
+    }
+    expect(topEntries).toHaveBeenCalledTimes(3);
+  });
+  it("delivers standings after a saved lap even when refresh fails and retries on connect", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(topEntries)
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("refresh"))
+      .mockResolvedValue([]);
+    vi.mocked(submitLap).mockResolvedValue(true);
+    const board: Standing[] = [
+      {
+        track: "sunset-ridge",
+        difficulty: "medium",
+        bestMs: 30000,
+        rival: { name: "Ben", timeMs: 28000 },
+      },
+    ];
+    vi.mocked(standings).mockResolvedValue(board);
+    const app = new RacingApplication();
+    const driver = await connect(app, "Ava");
+    await enter(driver, DUSK);
+    driveLap(driver, 5000);
+    await new Promise((done) => setImmediate(done));
+    expect(received(driver).map((m) => m.type)).toEqual(["joined", "lap", "standings"]);
+    expect(driver.messages.at(-1)).toEqual({
+      type: "standings",
+      name: "Ava",
+      afterLap: true,
+      standings: board,
+    });
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "Failed to refresh leaderboard after saving lap:",
+      expect.any(Error),
+    );
+    await connect(app, "Ben");
+    expect(topEntries).toHaveBeenCalledTimes(3);
+  });
   it("loads topEntries once in load() and serves subsequent welcomes from cache", async () => {
     const initial = [
       {
@@ -760,6 +866,8 @@ describe("leaderboard caching", () => {
     const ava = await connect(application, "Ava");
     await enter(ava, DUSK);
 
+    const ben = await connect(application, "Ben");
+    await enter(ben, { type: "joinRoom", roomId: application.rooms.list()[0].id });
     // Non-PB lap: submitLap returns false, cache is untouched and topEntries is not called again.
     vi.mocked(submitLap).mockResolvedValueOnce(false);
     driveLap(ava, 5_000);
@@ -767,8 +875,6 @@ describe("leaderboard caching", () => {
     expect(topEntries).toHaveBeenCalledTimes(1);
 
     // PB lap: submitLap returns true, cache refreshes and later welcomes receive the new board.
-    const ben = await connect(application, "Ben");
-    await enter(ben, { type: "joinRoom", roomId: application.rooms.list()[0].id });
     vi.mocked(submitLap).mockResolvedValueOnce(true);
     driveLap(ben, 5_000);
     await vi.waitFor(() => expect(ben.messages.at(-1)?.type).toBe("standings"));

@@ -17,8 +17,10 @@ const SCENARIOS: { name: string; difficulty: Difficulty; inputs: CarInput[] }[] 
   { name: "straight_throttle_medium", difficulty: "medium", inputs: throttle(120) },
   // Steer hard right into the barrier: clamp plus one-time speed penalty.
   { name: "wall_collision_medium", difficulty: "medium", inputs: throttle(200, 1) },
-  // Moderate steer across the road edge, staying short of the wall: grass friction and cap.
+  // Moderate steer across the road edge, then make contact with the wall.
   { name: "off_track_grass_medium", difficulty: "medium", inputs: [...throttle(80, 0.55), ...throttle(80)] },
+  // Reach and hold the grass cap before the first contact.
+  { name: "grass_cap_medium", difficulty: "medium", inputs: repeat(74, {throttle:0.5,brake:0,steer:-1}) },
   // Brake from rest into negative speed.
   { name: "reverse_medium", difficulty: "medium", inputs: repeat(120, { throttle: 0, brake: 1, steer: 0 }) },
   { name: "straight_throttle_easy", difficulty: "easy", inputs: throttle(120) },

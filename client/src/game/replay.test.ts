@@ -14,7 +14,7 @@ import type { JevRecording } from "./jev-recording";
 
 vi.mock("./scene", () => ({
   createScene: vi.fn(() => ({
-    scene: { add: vi.fn() },
+    scene: new THREE.Scene(),
     camera: new THREE.PerspectiveCamera(64),
     renderer: { render: vi.fn(), setPixelRatio: vi.fn(), setSize: vi.fn() },
     sun: {},
@@ -44,7 +44,7 @@ vi.mock("./car", () => ({
 }));
 
 import { animateCar, createCarMesh, disposeCarMesh } from "./car";
-import { createScene, disposeWorld } from "./scene";
+import { createScene, disposeWorld, renderWorld } from "./scene";
 import { ReplayViewer } from "./replay";
 import { pacerPoseAt } from "./pacer";
 import { capPixelRatio, renderQuality } from "./quality";
@@ -58,21 +58,31 @@ const FRAMES: ReplayFrame[] = [
 
 /** Pins the clock at 0 and hands each requested animation frame to the test. */
 function captureFrames(handle: number): (now: number) => void {
-  let callback: FrameRequestCallback;
+  let callback: FrameRequestCallback | undefined;
+  let id: number;
   beforeEach(() => {
     vi.clearAllMocks();
+    callback = undefined;
+    id = handle - 1;
     vi.spyOn(performance, "now").mockReturnValue(0);
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((next) => {
       callback = next;
-      return handle;
+      return ++id;
     });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((h) => {
+      if (h === id) callback = undefined;
+    });
   });
   afterEach(() => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
   });
-  return (now) => callback(now);
+  return (now) => {
+    const next = callback;
+    callback = undefined;
+    if (!next) throw new Error("No requested frame");
+    next(now);
+  };
 }
 
 function makeViewer(variant: Variant | undefined): ReplayViewer {
@@ -102,6 +112,43 @@ describe("ReplayViewer variant", () => {
 describe("ReplayViewer lifecycle", () => {
   const frame = captureFrames(7);
 
+  it("keeps playing after a failed lighting bake and exits on consecutive draw failures", () => {
+    const close = vi.fn();
+    const failure = new Error("probe");
+    const fail = () => {
+      throw failure;
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    new ReplayViewer(document.body, "Ava", "sunset-ridge", 1000, FRAMES, "taxi", close);
+    vi.mocked(renderWorld).mockImplementationOnce(fail);
+    frame(0);
+    frame(500);
+    expect(renderWorld).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createCarMesh).mock.results[0].value.position.x).toBe(2.5);
+    vi.mocked(renderWorld).mockImplementationOnce(fail).mockImplementationOnce(fail);
+    frame(600);
+    expect(close).not.toHaveBeenCalled();
+    frame(700);
+    expect(close).toHaveBeenCalledOnce();
+    expect(disposeWorld).toHaveBeenCalledOnce();
+    expect(() => frame(800)).toThrow("No requested frame");
+  });
+
+  it("does not spend time before the tab first becomes visible", () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const viewer = makeViewer("taxi");
+    expect(() => frame(9999)).toThrow("No requested frame");
+    hidden.mockReturnValue(false);
+    vi.mocked(performance.now).mockReturnValue(10000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    frame(10000);
+    const mesh = vi.mocked(createCarMesh).mock.results[0].value;
+    expect(mesh.position.x).toBe(0);
+    frame(10500);
+    expect(mesh.position.x).toBe(2.5);
+    viewer.dispose();
+    expect(() => frame(11000)).toThrow("No requested frame");
+  });
   it("holds the last pose and restarts after the finish pause", () => {
     const viewer = makeViewer("taxi");
     const mesh = vi.mocked(createCarMesh).mock.results[0].value;
@@ -122,6 +169,7 @@ describe("ReplayViewer lifecycle", () => {
     viewer.dispose();
     expect(cancelAnimationFrame).toHaveBeenCalledWith(7);
     expect(disposeCarMesh).toHaveBeenCalledOnce();
+    expect(vi.mocked(disposeCarMesh).mock.calls[0][0].parent).toBeNull();
     expect(disposeWorld).toHaveBeenCalledOnce();
     expect(document.querySelector(".replay-hud")).toBeNull();
   });

@@ -7,7 +7,7 @@ import {
   gridSlot,
   MAX_SPEED_MS,
   medalTimes,
-  pacerCheckpointTimes,
+  recordedLapTimes,
   reachedCheckpoint,
   resolveTrack,
   type Difficulty,
@@ -164,6 +164,7 @@ export class Game {
   private readonly view = new THREE.Vector3();
   private readonly unsubscribeSound: () => void;
   private pacerTimes: (number | null)[] = [];
+  private gridRevision = 0;
   private readonly gridPacers: GridPacers;
   /** The Room's race, as the server last published it; null while free driving. */
   private race: RaceState | null = null;
@@ -443,9 +444,10 @@ export class Game {
   }
   /** Seat a race's grid Pacers, linked now rather than when they appear at GO. */
   private seatGridPacers(pacers: RacePacer[]): void {
+    const revision = ++this.gridRevision;
     // Like a rebuilt armed Pacer, they wait for the precompile; the race has not started yet.
     void this.started.then(() => {
-      if (this.disposed) return;
+      if (this.disposed || revision !== this.gridRevision) return;
       for (const model of this.gridPacers.set(pacers)) compileWorld(this.bundle, model);
     });
   }
@@ -457,6 +459,7 @@ export class Game {
     this.remote.setRacing(racingIds(race));
     this.hud.setRace(race, this.myId);
     if (!race) {
+      this.gridRevision++;
       this.gridPacers.clear();
       this.following = null;
       // The Room is back to free driving: every car starts again from the spawn.
@@ -497,7 +500,7 @@ export class Game {
     this.hud.hideRivalPrompt();
     this.pacer = new PacerOverlay(this.bundle.scene, name);
     this.hud.showPacerChip(() => this.dismissPacer(), name);
-    this.net.send({ type: "getReplay", name, ...this.board });
+    this.net.requestReplay({ type: "getReplay", name, ...this.board });
   }
   /**
    * The driver's Standings feed the HUD's Medal chip. Those answering one of the
@@ -534,14 +537,20 @@ export class Game {
     }
   }
   receiveReplayFrames(frames: ReplayFrame[], variant?: Variant, name?: string): void {
+    const requestedPacer = this.pacer;
     // A recorded Variant rebuilds the Pacer, disposing materials the precompile may
     // still be waiting on, so the frames wait for it; the race has not started yet.
     void this.started.then(() => {
       // A human Replay asked for before the Rival ladder swapped its Pacer is stale.
-      if (!this.pacer || this.disposed || (name !== undefined && name !== this.pacer.driverName))
+      if (
+        !this.pacer ||
+        this.pacer !== requestedPacer ||
+        this.disposed ||
+        (name !== undefined && name !== this.pacer.driverName)
+      )
         return;
       this.pacer.setFrames(frames, variant);
-      this.pacerTimes = pacerCheckpointTimes(frames, this.track.checkpoints);
+      this.pacerTimes = recordedLapTimes(frames, this.track);
       // Link a rebuilt Pacer now, not when it first appears mid-lap.
       compileWorld(this.bundle, this.pacer.model);
     });
@@ -664,7 +673,11 @@ export class Game {
       input = this.autopilot
         ? autopilotInput(this.car, this.track.samples, 12)
         : this.input.read(dt);
-      this.car.advance(elapsed, input, this.remote.obstacles());
+      // Reading a gamepad can synchronously respawn the car.
+      if (this.previous === null) {
+        this.previous = now;
+        dt = 0;
+      } else this.car.advance(elapsed, input, this.remote.obstacles());
       this.stateTime = now - this.car.backlog * 1000;
     } else {
       // Held on the grid, where its states still show it, or put away while spectating.
@@ -860,7 +873,10 @@ export class Game {
     this.gridPacers?.clear();
     this.seam?.dispose();
     this.hud?.dispose();
-    if (this.carMesh) disposeCarMesh(this.carMesh);
+    if (this.carMesh) {
+      this.carMesh.removeFromParent();
+      disposeCarMesh(this.carMesh);
+    }
     if (this.bundle) disposeWorld(this.bundle);
     this.container.remove();
     delete window.__autopilot;

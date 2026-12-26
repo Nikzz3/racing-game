@@ -10,6 +10,7 @@ import {
   type RaceEntrant,
   type RaceState,
 } from "@racing/shared";
+import { GridPacers } from "./grid-pacers";
 import { Game } from "./game";
 import { Net } from "../net";
 import { Hud } from "../ui/hud";
@@ -79,11 +80,14 @@ beforeEach(async () => {
   // jsdom has no 2D canvas for the precompiled name tag; the race starts regardless.
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.stubGlobal("devicePixelRatio", 1);
+  let id = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frame = callback;
-    return 1;
+    return ++id;
   });
-  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("cancelAnimationFrame", (h: number) => {
+    if (h === id) frame = undefined;
+  });
   vi.spyOn(Net.prototype, "send").mockImplementation(() => {});
   const add = vi.spyOn(THREE.Scene.prototype, "add");
   game = new Game(document.body, new Net(), "local", "Test room", () => {});
@@ -101,7 +105,10 @@ afterEach(() => {
 
 function tick(milliseconds: number): void {
   now += milliseconds;
-  frame!(now);
+  const next = frame;
+  frame = undefined;
+  if (!next) throw new Error("No requested frame");
+  next(now);
 }
 function throttle(): void {
   window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW" }));
@@ -144,6 +151,42 @@ describe("local car render cadence", () => {
     expect(frozenFrames).toBe(0);
   });
 
+  it("releases the owned fallback body once when the game world closes", () => {
+    const body = carMesh.children.find((child) => child.userData.owned) as THREE.Mesh<
+      THREE.BufferGeometry,
+      THREE.Material
+    >;
+    const geometry = vi.spyOn(body.geometry, "dispose"),
+      material = vi.spyOn(body.material, "dispose");
+    game.dispose();
+    expect(geometry).toHaveBeenCalledOnce();
+    expect(material).toHaveBeenCalledOnce();
+  });
+  it("discards the stalled frame when Y respawns during input polling", () => {
+    throttle();
+    tick(0);
+    tick(50);
+    const speed = vi.spyOn(Hud.prototype, "setSpeed");
+    vi.stubGlobal("navigator", {
+      getGamepads: () => [
+        {
+          connected: true,
+          mapping: "standard",
+          axes: [],
+          buttons: [{}, {}, {}, { pressed: true }],
+        },
+      ],
+    });
+    window.dispatchEvent(new Event("gamepadconnected"));
+    tick(400);
+    expect(sent("respawn")).toBe(1);
+    expect(speed.mock.lastCall![0]).toBe(0);
+    tick(50);
+    expect(speed.mock.lastCall![0]).toBeGreaterThan(0);
+    expect(sent("respawn")).toBe(1);
+    game.dispose();
+    expect(frame).toBeUndefined();
+  });
   it("starts the respawn timeline at the keypress, discarding pre-respawn frame time", () => {
     throttle();
     tick(0); // First rAF anchors the frame clock.
@@ -371,6 +414,18 @@ describe("races", () => {
     ...overrides,
   });
 
+  it("drops delayed seating after clear but seats the next grid sent before its race", async () => {
+    const set = vi.spyOn(GridPacers.prototype, "set");
+    game.onMessage({ type: "racePacers", pacers: [] });
+    game.onMessage({ type: "race", race: race({}) });
+    game.onMessage({ type: "race", race: null });
+    await Promise.resolve();
+    expect(set).not.toHaveBeenCalled();
+    game.onMessage({ type: "racePacers", pacers: [] });
+    game.onMessage({ type: "race", race: race({}) });
+    await Promise.resolve();
+    expect(set).toHaveBeenCalledOnce();
+  });
   it("holds an entrant on its grid slot until GO, then lets it drive", () => {
     const goT = now + 3000;
     game.onMessage({

@@ -39,10 +39,14 @@ export function carContact(
   const dz = car.z - other.z;
   if (dx * dx + dz * dz > MAX_REACH_SQ) return null;
 
-  const s1 = Math.sin(car.heading);
-  const c1 = Math.cos(car.heading);
-  const s2 = Math.sin(other.heading);
-  const c2 = Math.cos(other.heading);
+  // With coincident centres both clients must search tied axes in the same order.
+  const swap = dx === 0 && dz === 0 && car.heading > other.heading;
+  const first = swap ? other : car,
+    second = swap ? car : other;
+  const s1 = Math.sin(first.heading);
+  const c1 = Math.cos(first.heading);
+  const s2 = Math.sin(second.heading);
+  const c2 = Math.cos(second.heading);
 
   const absCos = Math.abs(s1 * s2 + c1 * c2);
   const absSin = Math.abs(c1 * s2 - s1 * c2);

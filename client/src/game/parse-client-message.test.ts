@@ -90,6 +90,11 @@ describe("parseClientMessage", () => {
       }),
     ).toEqual({ type: "getReplay", name: "Ada", difficulty: "hard", track: "stormhaven" });
     expect(parseClientMessage({ type: "getReplay" })).toBeNull();
+    for (const requestId of ["1", 0, -1, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parseClientMessage({ type: "getReplay", name: "Ada", requestId })).not.toHaveProperty(
+        "requestId",
+      );
+    }
     expect(parseClientMessage({ type: "getStandings", name: "Ada" })).toEqual({
       type: "getStandings",
       name: "Ada",

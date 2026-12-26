@@ -10,6 +10,7 @@ const LOCKED = ["sedan-sports", "race", "police", "race-future"];
 
 await journey("garage-and-circuits", async (j) => {
   const a = await j.player("a", { contextOptions: { reducedMotion: "no-preference" } });
+  let acceptedName;
   const skip = a.getByRole("button", { name: "Skip intro" });
   const drive = a.getByRole("button", { name: "Drive now" });
   const garage = a.getByRole("button", { name: "Garage", exact: true });
@@ -23,11 +24,14 @@ await journey("garage-and-circuits", async (j) => {
     await j.expect(skip).toBeHidden();
     await j.expect(garage).toBeVisible();
     await j.expect(a.locator(".intro-copy")).toHaveCSS("opacity", "1");
+    j.expect(j.received("a", "welcome").length).toBeGreaterThan(0);
     j.expect(j.received("a", "joined")).toHaveLength(0);
     await j.shot("a", "00-grid");
   });
 
   await j.step("Drive now hands off to an immediately drivable Sunset Ridge Room", async () => {
+    acceptedName = await a.locator("#driver-name").inputValue();
+    j.expect(acceptedName).toBeTruthy();
     await drive.click();
     await j.expect(a.locator(".game-loading")).toHaveCount(0);
     await j.expect(standings(a)).not.toBeEmpty();
@@ -52,6 +56,7 @@ await journey("garage-and-circuits", async (j) => {
   await j.step("Skip intro on a portrait screen, then choose Garage", async () => {
     await a.setViewportSize({ width: 390, height: 844 });
     await a.reload();
+    await j.expect(a.locator("#driver-name")).toHaveValue(acceptedName);
     await skip.click({ timeout: 120_000 });
     await j.expect(garage).toBeVisible();
     await j.expect(a.locator(".intro-copy")).toHaveCSS("opacity", "1");

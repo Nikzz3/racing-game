@@ -495,7 +495,7 @@ export class Lobby {
     mute.setAttribute("aria-pressed", String(muted));
     mute.classList.toggle("active", muted);
   }
-  private saveName(): void {
+  saveName(): void {
     const name = this.playerName;
     saveSetting("racer-name", name);
     if (name === this.standingsName) return;
@@ -777,12 +777,15 @@ export class Lobby {
   private ensureGarageStage(): GarageStage | null {
     if (CHEAP_RENDER || this.hidden) return this.stage;
     if (!this.stage) {
+      let candidate: GarageStage | undefined;
       try {
-        this.stage = new GarageStage(this.find(".live-car-stage"), this.find(".car-stage"));
-        this.stage.setActive(true);
-        this.stage.setScreen(this.screen);
-        this.stage.setVariant(this.browsed);
+        candidate = new GarageStage(this.find(".live-car-stage"), this.find(".car-stage"));
+        candidate.setActive(true);
+        candidate.setScreen(this.screen);
+        candidate.setVariant(this.browsed);
+        this.stage = candidate;
       } catch {
+        candidate?.dispose();
         // The still previews also work when a second WebGL context is unavailable.
       }
     }
@@ -791,11 +794,14 @@ export class Lobby {
   private ensureTrackStage(): TrackStage | null {
     if (CHEAP_RENDER || this.hidden || !this.garagePrepared) return this.trackStage;
     if (!this.trackStage) {
+      let candidate: TrackStage | undefined;
       try {
-        this.trackStage = new TrackStage(this.find(".live-track-stage"));
-        this.trackStage.setTrack(this.track);
-        this.trackStage.setActive(this.screen === "track");
+        candidate = new TrackStage(this.find(".live-track-stage"));
+        candidate.setTrack(this.track);
+        candidate.setActive(this.screen === "track");
+        this.trackStage = candidate;
       } catch {
+        candidate?.dispose();
         // Exact circuit outlines remain available without WebGL.
       }
     }

@@ -141,46 +141,45 @@ class TestReward:
             f"reward {reward:.6f} != expected {expected_reward:.6f}"
         )
 
-    def test_wall_contact_incurs_penalty(self):
-        """Steps with touching_wall=True are penalised by -WALL_PENALTY_COEF * v²."""
+    @pytest.mark.parametrize("wall", [False, True])
+    def test_penalty_at_first_contact(self, wall):
         env = TimeTrialEnv(eval_mode=True)
         env.reset()
-        wall_touched = False
-        # Drive hard right steer + throttle to hit the wall
-        for _ in range(600):
-            _, reward, terminated, truncated, info = env.step(
-                np.array([-1.0, 1.0], dtype=np.float32)
-            )
-            if info["touching_wall"]:
-                wall_touched = True
-                break
-            if terminated or truncated:
-                break
-        assert wall_touched, "Car never hit the wall; test needs adjustment"
-
-    def test_offtrack_incurs_penalty(self):
-        """Steps with on_track=False have reward reduced by ≥0.5."""
-        env = TimeTrialEnv(eval_mode=True)
-        env.reset()
-        offtrack_found = False
-        # Drive straight into wall, then continue past it (wall clamp prevents going far off,
-        # but we can check grass by steering laterally with speed)
-        for _ in range(400):
-            _, reward, terminated, truncated, info = env.step(
-                np.array([-1.0, 0.5], dtype=np.float32)
-            )
-            if not info["on_track"]:
-                offtrack_found = True
-                break
-            if terminated or truncated:
-                break
-
-        if not offtrack_found:
-            pytest.skip("Could not drive car off-track in this test scenario")
-
+        for _ in range(200):
+            before = env._state
+            _, reward, _, _, info = env.step([-1.0, 0.5])
+            if info["on_track"] or bool(info["touching_wall"]) != wall:
+                continue
+            delta = (info["center_index"] - before.center_index) % TRACK_DIVISIONS
+            assert delta < TRACK_DIVISIONS // 2
+            cost = 0.5
+            if wall:
+                assert not before.touching_wall and before.speed > 0
+                cost += 0.0005 * before.speed ** 2
+            else:
+                assert before.on_track and delta > 0
+            assert reward == pytest.approx(delta * AVG_ARC_LENGTH - cost)
+            return
+        pytest.fail("did not reach the expected surface")
 
 
 class TestLineReward:
+    @pytest.mark.parametrize("sigma", [0, -1, math.nan, math.inf])
+    def test_enabled_bonus_requires_valid_width(self, sigma):
+        with pytest.raises(ValueError, match="sigma"):
+            TimeTrialEnv(line_reward_coef=1, line_reward_sigma=sigma)
+        assert TimeTrialEnv(line_reward_sigma=sigma)._line_target is None
+
+    @pytest.mark.parametrize("coef", [math.nan, math.inf, -math.inf])
+    def test_nonfinite_coefficient(self, coef):
+        with pytest.raises(ValueError, match="coef"):
+            TimeTrialEnv(line_reward_coef=coef)
+
+    def test_tiny_width_on_target_is_finite(self):
+        env = TimeTrialEnv(eval_mode=True, line_reward_coef=1, line_reward_sigma=1e-200)
+        env.reset()
+        assert env.step([0, 0])[1] == 1
+
     def test_default_coef_leaves_reward_untouched(self):
         """With the default (coef=0) no line target is loaded and reward is unchanged."""
         env = TimeTrialEnv(eval_mode=True)
@@ -352,6 +351,8 @@ class TestReset:
         """Counters are zeroed on reset."""
         env = TimeTrialEnv()
         env.reset(seed=0)
+        env._step_count = 10
+        env._total_progress = 12.0
         env._stuck_steps = 50
         env._progress_window.extend([1, -2, -3])
         env.reset(seed=1)
@@ -458,6 +459,11 @@ class TestTrackParameterization:
             env = TimeTrialEnv(track="stormhaven", difficulty=difficulty, eval_mode=True)
             obs, _ = env.reset()
             assert np.all(np.isfinite(obs)), f"Non-finite obs on stormhaven/{difficulty}"
+            for _ in range(12):
+                env.step([0, 1])
+                assert env._state.on_track
+            expected = {"easy": 7.557, "medium": 12.874, "hard": 15.810}
+            assert env._state.speed == pytest.approx(expected[difficulty], abs=0.001)
 
     def test_unknown_track_raises(self):
         with pytest.raises(ValueError, match="Unknown track"):

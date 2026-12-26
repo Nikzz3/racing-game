@@ -91,6 +91,7 @@ export class ReplayViewer {
   private readonly totalText: string;
   private readonly pose: Pose = { x: 0, z: 0, heading: 0, speed: 0 };
   private animationFrame = 0;
+  private retryingDraw = false;
   private running = true;
   private resizePending = false;
   private previous: number | null = null;
@@ -154,7 +155,8 @@ export class ReplayViewer {
     window.addEventListener("resize", this.onResize);
     document.addEventListener("visibilitychange", this.onVisibility);
     this.restart(this.playStart);
-    this.animationFrame = requestAnimationFrame(this.frame);
+    if (document.hidden) this.hiddenAt = this.playStart;
+    else this.animationFrame = requestAnimationFrame(this.frame);
   }
 
   private setTimeText(text: string): void {
@@ -225,7 +227,19 @@ export class ReplayViewer {
     }
     const { x, z } = this.carMesh.position;
     updateSun(this.bundle, x, z);
-    renderWorld(this.bundle);
+    try {
+      renderWorld(this.bundle);
+      this.retryingDraw = false;
+    } catch (error) {
+      // A failed lighting bake leaves the scene ready to retry on the next frame.
+      console.warn("Replay draw failed", error);
+      if (this.retryingDraw) {
+        this.dispose();
+        this.onClose();
+        return;
+      }
+      this.retryingDraw = true;
+    }
     this.animationFrame = requestAnimationFrame(this.frame);
   };
 
@@ -258,7 +272,10 @@ export class ReplayViewer {
     document.removeEventListener("visibilitychange", this.onVisibility);
     // Also unwinds a constructor that threw part-way, so any part may not exist yet.
     this.jev?.dispose();
-    if (this.carMesh) disposeCarMesh(this.carMesh);
+    if (this.carMesh) {
+      this.carMesh.removeFromParent();
+      disposeCarMesh(this.carMesh);
+    }
     if (this.bundle) disposeWorld(this.bundle);
     this.container.remove();
     this.overlay.remove();

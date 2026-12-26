@@ -25,13 +25,19 @@ const REVIEWER_AGENT = sandcastle.claudeCode("claude-fable-5");
 const MERGER_AGENT = sandcastle.claudeCode("claude-opus-4-8");
 const INTEGRATION_BRANCH = "integration/sandcastle";
 
-// Share the host Codex login with every ephemeral container. Run `codex login`
-// on the host to create/refresh this subscription credential.
+// Only opt in when configuring a role to use Codex.
 const SANDBOX = podman({
   cpus: Math.max(1, Math.floor(availableParallelism() / MAX_SANDBOXES)),
-  mounts: [
-    { hostPath: "~/.codex/auth.json", sandboxPath: "/home/agent/.codex/auth.json", readonly: true },
-  ],
+  mounts:
+    process.env.SANDCASTLE_CODEX_AUTH === "1"
+      ? [
+          {
+            hostPath: "~/.codex/auth.json",
+            sandboxPath: "/home/agent/.codex/auth.json",
+            readonly: true,
+          },
+        ]
+      : [],
 });
 
 // node_modules is copied from the host so the sandbox skips a full install; the

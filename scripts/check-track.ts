@@ -1,8 +1,8 @@
 /**
  * The drive report for a Track: is it drivable, and is it a good drive?
  *
- * Measures the layout (client/src/game/track-design.ts), drives the autopilot on
- * every Difficulty and a racing-line driver on Medium, and writes
+ * Measures the layout (client/src/game/track-design.ts), runs the racing-line driver on
+ * every Difficulty, plots the Medium lap, and writes
  * track-reports/<slug>/report.md with map.png (the racing-line lap coloured by
  * speed) and speed.png (speed against distance). Hard rules fail the run; design
  * targets are the "long straights, easy corners" brief and only warn.
@@ -236,6 +236,15 @@ function speedSvg(t: Track, d: TrackDesign, lap: RunResult | null): string {
     })
     .join("");
   const straights = d.straights
+    .flatMap(({ startM, lengthM }) => {
+      const first = Math.min(lengthM, d.lengthM - startM);
+      return first === lengthM
+        ? [{ startM, lengthM }]
+        : [
+            { startM, lengthM: first },
+            { startM: 0, lengthM: lengthM - first },
+          ];
+    })
     .map(
       (st) =>
         `<rect x="${(st.startM / d.lengthM) * W}" y="0" width="${(st.lengthM / d.lengthM) * W}" height="${H}" fill="#dfe9f5"/>`,

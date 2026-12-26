@@ -63,6 +63,7 @@
   }
 
   // ---- the scripted server -------------------------------------------------
+  let delivered = false;
   let socket = null;
   const challenge = {
     number: 1,
@@ -142,7 +143,10 @@
           track: config.track,
           ...(config.scene ? { daily: challenge } : {}),
         };
-        window.setTimeout(() => send(joined));
+        window.setTimeout(() => {
+          send(joined);
+          delivered = true;
+        });
       }
     }
   }
@@ -222,7 +226,9 @@
       while (now + FRAME_MS <= ms) await step();
       advance(ms - now);
     },
-    ready: () => joined !== null && !document.querySelector('.race-viewport[aria-busy="true"]'),
+    ready: () =>
+      delivered &&
+      !!document.querySelector('.race-viewport:not([aria-busy="true"]) canvas')?.isConnected,
     me: () => me,
     /** Put everyone on the grid; GO comes `countdownMs` later. */
     race(countdownMs) {

@@ -239,12 +239,16 @@ function captureSky(
 ): THREE.WebGLRenderTarget {
   const disk = sky.material.uniforms.disk.value as THREE.Color;
   const { r, g, b } = disk;
-  disk.copy(sky.material.uniforms.glow.value as THREE.Color).multiplyScalar(0.2);
   const generator = new THREE.PMREMGenerator(renderer);
-  const probe = generator.fromScene(scene, 0, 0.5, 2200, { size: 256, position });
-  generator.dispose();
-  disk.setRGB(r, g, b);
-  return probe;
+  const { background, fog, environment } = scene;
+  try {
+    disk.copy(sky.material.uniforms.glow.value as THREE.Color).multiplyScalar(0.2);
+    return generator.fromScene(scene, 0, 0.5, 2200, { size: 256, position });
+  } finally {
+    disk.setRGB(r, g, b);
+    Object.assign(scene, { background, fog, environment });
+    generator.dispose();
+  }
 }
 
 const APRON = new THREE.Color(0.24, 0.22, 0.21);
@@ -270,8 +274,7 @@ function staticCasters(scene: THREE.Scene): THREE.Object3D[] {
  */
 function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
   if (!pipeline || !baked || baked.done) return;
-  baked.done = true;
-  for (const caster of baked.casters) caster.castShadow = true;
+
   const sky = scene.getObjectByName("sky") as THREE.Mesh<
     THREE.BufferGeometry,
     THREE.ShaderMaterial
@@ -284,31 +287,42 @@ function bake({ scene, camera, renderer, pipeline, baked }: SceneBundle): void {
     };
   };
   const showCars = hide((child) => !child.userData.actor);
-  pipeline.render(scene, camera);
-  showCars();
-  if (renderQuality().tier === "medium") {
-    baked.casters = staticCasters(scene);
-    for (const caster of baked.casters) caster.castShadow = false;
+  const previous = baked.casters.map((caster) => caster.castShadow);
+  try {
+    for (const caster of baked.casters) caster.castShadow = true;
+    pipeline.render(scene, camera);
+  } finally {
+    showCars();
+    baked.casters.forEach((caster, i) => (caster.castShadow = previous[i]));
   }
   // Only the land: from its fixed spot the road would throw the sun's glare into every car.
-  const showAll = hide(
-    (child) => child === sky || child.name === "scenery" || child instanceof THREE.Light,
-  );
   // In its place, the asphalt and gravel every car stands on, at their average brightness.
   const { x, z } = baked.start;
   const apron = new THREE.Mesh(
     new THREE.CircleGeometry(60, 48).rotateX(-Math.PI / 2).translate(x, 0.5, z),
     new THREE.MeshBasicMaterial({ color: APRON.clone().multiply(skyColor(sky)) }),
   );
-  scene.add(apron);
-  const probe = captureSky(renderer, scene, sky, new THREE.Vector3(x, 5, z));
-  apron.removeFromParent();
-  apron.geometry.dispose();
-  apron.material.dispose();
-  showAll();
+  const showAll = hide(
+    (child) => child === sky || child.name === "scenery" || child instanceof THREE.Light,
+  );
+  let probe: THREE.WebGLRenderTarget;
+  try {
+    scene.add(apron);
+    probe = captureSky(renderer, scene, sky, new THREE.Vector3(x, 5, z));
+  } finally {
+    showAll();
+    apron.removeFromParent();
+    apron.geometry.dispose();
+    apron.material.dispose();
+  }
+  if (renderQuality().tier === "medium") {
+    baked.casters = Array.from(new Set([...baked.casters, ...staticCasters(scene)]));
+    for (const caster of baked.casters) caster.castShadow = false;
+  }
   scene.environment = probe.texture;
   baked.probe.dispose();
   baked.probe = probe;
+  baked.done = true;
 }
 
 /** Draw a world. Its cars are the scene's own children marked as actors by createCarMesh. */

@@ -175,7 +175,7 @@ vec4 mirror( vec3 at, vec3 toEye, vec3 up ) {
         uv = ( p.xy * lens.xy / - p.z - lens.zw ) * 0.5 + 0.5;
         if ( - p.z > metres( texture2D( tDepth, uv ).r ) ) b = m; else a = m;
       }
-      vec2 rim = smoothstep( vec2( 0.5 ), vec2( 0.4 ), abs( uv - 0.5 ) );
+      vec2 rim = 1.0 - smoothstep( vec2( 0.4 ), vec2( 0.5 ), abs( uv - 0.5 ) );
       return vec4( min( texture2D( tColor, uv ).rgb, vec3( 6.0 ) ), rim.x * rim.y / ( 1.0 + travel * 0.06 ) );
     }
     last = travel;

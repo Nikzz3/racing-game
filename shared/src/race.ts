@@ -2,6 +2,7 @@
 // Pacers on a starting grid, counts down, ranks everyone by progress, and
 // publishes results. These are the rules and shapes both sides share.
 
+import { recordedStart } from "./checkpoint";
 import type { ReplayFrame } from "./messages";
 import { CHECKPOINT_RADIUS, type Track } from "./track";
 import type { Variant } from "./variant";
@@ -117,7 +118,7 @@ export function pacerCheckpointTimes(
       const [t, fx, fz] = frames[i];
       const dx = fx - cp.x,
         dz = fz - cp.z;
-      if (dx * dx + dz * dz >= r2) continue;
+      if (dx * dx + dz * dz > r2) continue;
       const enteredBeforeScan = i === scanFrom;
       scanFrom = i;
       if (enteredBeforeScan) return t;
@@ -138,4 +139,14 @@ export function pacerCheckpointTimes(
     }
     return null;
   });
+}
+
+/** A timed lap already crossed the full-width line at frame zero. Searching
+ * for the narrower circle there could skip straight to the finish. */
+export function recordedLapTimes(frames: ReplayFrame[], track: Track) {
+  const first = frames[0];
+  const gates = track.checkpoints;
+  if (first?.[0] === 0 && gates.length > 0 && recordedStart(gates[0], first[1], first[2]))
+    return [0, ...pacerCheckpointTimes(frames, gates.slice(1))];
+  return pacerCheckpointTimes(frames, gates);
 }

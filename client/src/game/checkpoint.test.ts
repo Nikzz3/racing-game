@@ -3,8 +3,7 @@ import {
   BARRIER_OFFSET,
   reachedCheckpoint,
   ROAD_HALF_WIDTH,
-  STORMHAVEN,
-  SUNSET_RIDGE,
+  TRACKS,
   type TrackSample,
 } from "@racing/shared";
 
@@ -16,7 +15,7 @@ function offset(gate: TrackSample, along: number, lateral: number) {
   };
 }
 
-describe.each([SUNSET_RIDGE, STORMHAVEN])("reachedCheckpoint on $id", (track) => {
+describe.each(TRACKS)("reachedCheckpoint on $id", (track) => {
   const cps = track.checkpoints;
   const n = cps.length;
   const reach = (next: number, p: { x: number; z: number }) =>
@@ -25,6 +24,7 @@ describe.each([SUNSET_RIDGE, STORMHAVEN])("reachedCheckpoint on $id", (track) =>
   it("never passes over a gate for a car driving anywhere on the road", () => {
     for (const lateral of [-ROAD_HALF_WIDTH, 0, ROAD_HALF_WIDTH]) {
       let next = 0;
+      const hits: number[] = [];
       for (let i = 0; i <= track.samples.length * 4; i++) {
         const a = track.samples[Math.floor(i / 4) % track.samples.length];
         const b = track.samples[(Math.floor(i / 4) + 1) % track.samples.length];
@@ -33,9 +33,10 @@ describe.each([SUNSET_RIDGE, STORMHAVEN])("reachedCheckpoint on $id", (track) =>
         const reached = reach(next, offset(s, 0, lateral));
         if (reached === null) continue;
         expect(reached).toBe(next);
+        hits.push(reached);
         next = (next + 1) % n;
       }
-      expect(next).toBe(1);
+      expect(hits).toEqual([...cps.map((_, i) => i), 0]);
     }
   });
 
