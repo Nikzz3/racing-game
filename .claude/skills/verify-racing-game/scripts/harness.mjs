@@ -49,7 +49,30 @@ export async function sql(text, values = []) {
   }
 }
 
-// Server→client snapshots and client→server state stream at 20 Hz; count them, log the rest.
+export function socketMessages(file, dir, type) {
+  const log = readFileSync(file, "utf8");
+  if (!log) return []; // A new player may not have sent or received a frame yet.
+  return log
+    .trimEnd()
+    .split("\n")
+    .flatMap((line, i) => {
+      try {
+        const record = JSON.parse(line);
+        const payload = JSON.parse(record.payload);
+        if (
+          !["in", "out"].includes(record.dir) ||
+          typeof payload.type !== "string" ||
+          payload.type !== record.type
+        )
+          throw new Error("invalid frame");
+        return record.dir === dir && record.type === type ? [payload] : [];
+      } catch (error) {
+        throw new Error(`${file}:${i + 1}: ${error.message}`, { cause: error });
+      }
+    });
+}
+
+// Count 20 Hz state traffic and keep full payloads for other messages.
 const NOISY = new Set(["snapshot", "state"]);
 
 /**
@@ -108,6 +131,7 @@ export async function journey(name, body) {
       const page = await context.newPage();
       const consoleLog = join(env.evidenceDir, `${id}-console.log`);
       const wsLog = join(env.evidenceDir, `${id}-ws.jsonl`);
+      appendFileSync(wsLog, "");
       const counts = {};
       page.on("console", (m) => appendFileSync(consoleLog, `[${m.type()}] ${m.text()}\n`));
       page.on("pageerror", (e) => appendFileSync(consoleLog, `[pageerror] ${e.message}\n`));
@@ -138,16 +162,10 @@ export async function journey(name, body) {
     },
     /** Server→client messages of `type` this player received so far (from the ws log). */
     received(id, type) {
-      try {
-        return readFileSync(join(env.evidenceDir, `${id}-ws.jsonl`), "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line))
-          .filter((m) => m.dir === "in" && m.type === type)
-          .map((m) => JSON.parse(m.payload));
-      } catch {
-        return [];
-      }
+      return socketMessages(join(env.evidenceDir, `${id}-ws.jsonl`), "in", type);
+    },
+    sent(id, type) {
+      return socketMessages(join(env.evidenceDir, `${id}-ws.jsonl`), "out", type);
     },
     async step(title, fn) {
       const started = Date.now();

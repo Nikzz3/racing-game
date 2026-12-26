@@ -54,7 +54,7 @@ await journey("races", async (j) => {
     async () => {
       // Every Replay on a board takes a Grid slot, so the Grids below are exact only on empty boards.
       const replays = await j.sql(
-        "SELECT name, difficulty FROM replays WHERE track = 'sunset-ridge'",
+        "SELECT name, difficulty FROM replays WHERE track = 'sunset-ridge' AND difficulty IN ('easy','medium')",
       );
       j.expect(replays, "run `verify.sh down` then `up` for empty boards").toEqual([]);
     },

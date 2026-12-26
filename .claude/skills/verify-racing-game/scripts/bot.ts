@@ -64,6 +64,7 @@ if (opt.start && !["race", "knockout"].includes(opt.start)) fail("--start must b
 
 /** `--laps race` (implied by --start): sit until a Race this car is on the Grid of, then drive it out. */
 const RACE_ONLY = opt.laps === "race" || !!opt.start;
+if (opt.mode === "idle" && RACE_ONLY) fail("idle bots cannot drive a race");
 const LAPS = RACE_ONLY ? Infinity : Number(opt.laps);
 if (!RACE_ONLY && !(LAPS >= 0)) fail("--laps must be a number or 'race'");
 const PACE = Number(opt.pace);
@@ -202,7 +203,7 @@ socket.addEventListener("message", (event) => {
     case "standings":
       if (!message.afterLap) break;
       persisted = true;
-      emit({ event: "standings", standings: message.standings });
+      emit({ event: "standings", name: message.name, standings: message.standings });
       break;
     case "daily":
       emit({ event: "daily", entries: message.board.entries.length });
@@ -226,7 +227,10 @@ function done(): boolean {
   if (opt.mode === "idle") return joined;
   const me = myEntrant();
   // Out of the Race this car was on the Grid of: finished, knocked out or DNF.
-  if (race && me && me.status !== "racing" && race.phase !== "countdown") return true;
+  if (race && me && me.status !== "racing" && race.phase !== "countdown") {
+    if (RACE_ONLY) return true;
+    if (laps < LAPS) fail(`race ended after ${laps}/${LAPS} laps`);
+  }
   if (RACE_ONLY || laps < LAPS || (race && me?.status === "racing")) return false;
   // A drive lap is persisted after the lap message: stay for its Standings (none ever come
   // for an implausible lap, hence the cap).

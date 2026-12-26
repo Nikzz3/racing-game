@@ -135,8 +135,10 @@ async function toDaily(page: Page): Promise<void> {
 }
 
 async function toRace(browser: Browser, url: string): Promise<Page> {
-  const page = await open(browser, url, values.scene, !values.scene);
-  await (values.scene ? toDaily(page) : toGrid(page));
+  // Drive now reuses the Sunset Ridge flyover. Other circuits need a fresh world.
+  const scene = values.scene ?? (values.track === "sunset-ridge" ? undefined : "sunset");
+  const page = await open(browser, url, scene, !scene);
+  await (scene ? toDaily(page) : toGrid(page));
   await page.evaluate(
     async ([at, ms]) => {
       await window.__stage.until(at);

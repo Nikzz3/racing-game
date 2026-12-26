@@ -5,12 +5,16 @@ import { FloatType } from "three";
 import { HDRLoader } from "three/addons/loaders/HDRLoader.js";
 
 const [input, output, limit] = process.argv.slice(2);
+const maxWidth = Number(limit);
+if (!Number.isSafeInteger(maxWidth) || maxWidth <= 0)
+  throw new Error("Width limit must be a positive integer");
 const file = readFileSync(input);
 const loader = new HDRLoader().setDataType(FloatType);
 let { width, height, data } = loader.parse(
   file.buffer.slice(file.byteOffset, file.byteOffset + file.length),
 );
-while (width > Number(limit)) {
+while (width > maxWidth) {
+  if (width % 2 || height % 2) throw new Error("Cannot halve odd HDR dimensions");
   const [w, h] = [width / 2, height / 2];
   const half = new Float32Array(w * h * 4);
   for (let y = 0; y < h; y++)
@@ -23,6 +27,7 @@ while (width > Number(limit)) {
 }
 
 /** Shared-exponent pixels, each channel of a row run-length coded (the format's "new" RLE). */
+if (width < 8 || width > 32767) throw new Error("HDR RLE width must be 8–32767 pixels");
 const rows = [];
 for (let y = 0; y < height; y++) {
   const planes = [0, 1, 2, 3].map(() => new Uint8Array(width));

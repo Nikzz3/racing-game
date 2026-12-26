@@ -62,9 +62,12 @@ await journey("rooms", async (j) => {
   });
 
   await j.step("server announced the Room to both (joined messages)", () => {
-    const joined = [...j.received("a", "joined"), ...j.received("b", "joined")];
+    const joined = { a: j.received("a", "joined"), b: j.received("b", "joined") };
     j.json("joined-messages", joined);
-    j.expect(joined.length).toBeGreaterThanOrEqual(2);
+    const roomId = joined.a.at(-1)?.roomId;
+    j.expect(roomId).toBeTruthy();
+    for (const frames of Object.values(joined))
+      j.expect(frames.at(-1)).toMatchObject({ roomName: ROOM, roomId });
   });
 
   await j.step("the Room row is persisted", async () => {

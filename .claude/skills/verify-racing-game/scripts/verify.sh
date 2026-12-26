@@ -143,17 +143,29 @@ cmd_doctor() {
   ((ok)) && echo "doctor: slot $SLOT healthy" || { echo "doctor: slot $SLOT NOT healthy"; return 1; }
 }
 
+check_journey() {
+  [[ $1 != lib && $1 != */* && -f "$SKILL_DIR/journeys/$1.mjs" ]] ||
+    { echo "verify: unknown journey $1" >&2; exit 2; }
+}
+
 cmd_run() {
   local journey=${1:?usage: verify.sh run <journey> [args]}; shift
   local file="$SKILL_DIR/journeys/$journey.mjs"
-  [[ -f $file ]] || { echo "verify: no journey $file" >&2; ls "$SKILL_DIR/journeys" >&2; exit 2; }
+  check_journey "$journey"
   cmd_doctor >/dev/null || { echo "verify: slot $SLOT is not healthy; run doctor" >&2; exit 1; }
   export VERIFY_EVIDENCE_DIR="$EVIDENCE_ROOT/$(date +%Y%m%d-%H%M%S)-s$SLOT-$journey"
-  mkdir -p "$VERIFY_EVIDENCE_DIR"
+  mkdir "$VERIFY_EVIDENCE_DIR"
   # Keep the server's side of the run (lap rejections, errors) with the evidence.
   local offset; offset=$(($(wc -c <"$RUN_DIR/server.log") + 1))
   local code=0
   node "$file" "$@" || code=$?
+  if ((code == 0)); then
+    node -e '
+      const result = require(process.env.VERIFY_EVIDENCE_DIR + "/result.json");
+      if (result.journey !== process.argv[1] || result.status !== "passed" || result.slot !== process.env.VERIFY_SLOT)
+        throw new Error("Missing or mismatched journey result");
+    ' "$journey" || code=$?
+  fi
   tail -c "+$offset" "$RUN_DIR/server.log" >"$VERIFY_EVIDENCE_DIR/server.log"
   return "$code"
 }
@@ -206,6 +218,7 @@ cmd_all() {
       [[ $(basename "$file") == lib.mjs ]] || journeys+=("$(basename "$file" .mjs)")
     done
   fi
+  for journey in "${journeys[@]}"; do check_journey "$journey"; done
   # One heavy job at a time on this machine: every project here takes this lock, so do not
   # hold it around this script. Stock macOS has no flock, so there it is up to you.
   if command -v flock >/dev/null; then
