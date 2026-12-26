@@ -40,7 +40,12 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - name: Lint CI scripts
+        run: shellcheck .github/scripts/*.sh
+      - name: Test which jobs can be skipped
+        run: .github/scripts/needed-jobs.test.sh
       - id: needed
+        shell: bash
         run: .github/scripts/needed-jobs.sh | tee -a "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -37,11 +37,16 @@ e2e_unaffected() {
   count=$(jq length <<<"$files") || return 1
   # An empty or full page may not be the whole change.
   ((count > 0 && count < 100)) || return 1
-  # A release bump changes nothing in the lockfile but one "version" line.
+  # Every package has the same indentation. Only skip a version change when
+  # the patch context identifies the desktop workspace.
   jq -e --arg unreachable "$UNREACHABLE" '
-    def version_bump: .filename == "package-lock.json" and .changes == 2 and
-      ([(.patch // "") | split("\n")[] | select(test("^[-+]"))]
-        | length == 2 and all(test("^[-+]      \"version\": ")));
+    def version_bump:
+      .filename == "package-lock.json" and .status == "modified" and .changes == 2 and
+      (.patch // "" | test(
+        "\n     \"desktop\": [{]\n" +
+        "       \"name\": \"@racing/desktop\",\n" +
+        "-      \"version\": \"[^\"]+\",\n" +
+        "[+]      \"version\": \"[^\"]+\",(\n|$)"));
     (any(.[]; .filename == "desktop/package.json")) as $release |
     all(.[]; ([.filename, .previous_filename // .filename] | all(test($unreachable)))
       or ($release and version_bump))' <<<"$files" >/dev/null
