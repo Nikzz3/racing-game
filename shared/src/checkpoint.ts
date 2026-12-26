@@ -3,19 +3,25 @@ import { BARRIER_OFFSET, CHECKPOINT_RADIUS, ROAD_HALF_WIDTH, type TrackSample } 
 /** Added to the lap for every Checkpoint the car misses (ADR-0012). */
 export const CHECKPOINT_PENALTY_MS = 2000;
 
-const R2 = CHECKPOINT_RADIUS * CHECKPOINT_RADIUS;
 /** Out to the barriers, past where physics lets a car go, so the start/finish cannot be driven around. */
 const START_LINE_HALF_WIDTH = ROAD_HALF_WIDTH + BARRIER_OFFSET;
-const START_LINE_R2 = START_LINE_HALF_WIDTH * START_LINE_HALF_WIDTH;
+/** The recorded coordinates are rounded to centimetres on both axes. */
+export function recordedStart(gate: TrackSample, x: number, z: number): boolean {
+  return inside(gate, 0, x, z, Math.SQRT2 * 0.005);
+}
 
-function inside(gate: TrackSample, index: number, x: number, z: number): boolean {
+function inside(gate: TrackSample, index: number, x: number, z: number, tolerance = 0): boolean {
   const dx = x - gate.x;
   const dz = z - gate.z;
   const d2 = dx * dx + dz * dz;
-  if (d2 <= R2) return true;
+  if (d2 <= (CHECKPOINT_RADIUS + tolerance) ** 2) return true;
   // A car on the road enters the radius before it reaches the line, so this only
   // catches one passing the start beside the road, and on-road timing is unchanged.
-  return index === 0 && d2 <= START_LINE_R2 && dx * gate.dirX + dz * gate.dirZ >= 0;
+  return (
+    index === 0 &&
+    d2 <= (START_LINE_HALF_WIDTH + tolerance) ** 2 &&
+    dx * gate.dirX + dz * gate.dirZ >= -tolerance
+  );
 }
 
 /**

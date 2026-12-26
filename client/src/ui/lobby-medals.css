@@ -309,7 +309,7 @@
     width: 9px;
     height: 9px;
   }
-  .garage-card-badge {
+  .medal-badge.garage-card-badge {
     display: none;
   }
   .car-lock {

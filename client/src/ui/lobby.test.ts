@@ -41,6 +41,31 @@ vi.mock("./garage-thumbs", () => ({
   },
 }));
 
+const previews = vi.hoisted(() => ({
+  activate: vi.fn(),
+  track: vi.fn(),
+  created: vi.fn(),
+  dispose: vi.fn(),
+}));
+vi.mock("./garage-stage", () => ({
+  GarageStage: class {
+    setActive = previews.activate;
+    setScreen() {}
+    setVariant() {}
+    dispose = previews.dispose;
+  },
+}));
+vi.mock("./track-stage", () => ({
+  TrackStage: class {
+    constructor() {
+      previews.created();
+    }
+    setTrack = previews.track;
+    setActive() {}
+    dispose = previews.dispose;
+  },
+}));
+
 const AI_FRAMES: ReplayFrame[] = [
   [0, 0, 0, 0, 0],
   [1000 / 60, 0.5, 0.1, 0.01, 3],
@@ -162,12 +187,35 @@ afterEach(() => {
   Reflect.deleteProperty(window, "desktop");
 });
 
+it("disposes a failed preview and retries each stage on the next preparation", () => {
+  mount();
+  const failure = new Error("lost context");
+  const fail = () => {
+    throw failure;
+  };
+  previews.activate.mockImplementationOnce(fail);
+  expect(lobby.prepareGarage()).toBe(false);
+  expect(previews.dispose).toHaveBeenCalledOnce();
+  expect(lobby.prepareGarage()).toBe(true);
+  previews.track.mockImplementationOnce(fail);
+  click("[data-select-car]");
+  expect(previews.dispose).toHaveBeenCalledTimes(2);
+  lobby.prepareGarage();
+  expect(previews.created).toHaveBeenCalledTimes(2);
+  expect(previews.track).toHaveBeenLastCalledWith("sunset-ridge", 1);
+});
+
 describe("Lobby track selector cards", () => {
   beforeEach(mount);
 
   it("renders a card for each registered track", () => {
-    expect(q(track("sunset-ridge"))).not.toBeNull();
-    expect(q(track("stormhaven"))).not.toBeNull();
+    expect(
+      [...parent.querySelectorAll<HTMLElement>("button[data-track]")].map((b) => b.dataset.track),
+    ).toEqual(TRACKS.map((t) => t.id));
+    for (const { id } of TRACKS) {
+      click(track(id));
+      expect(checked(track(id))).toBe("true");
+    }
   });
 
   it("Sunset Ridge card is active by default", () => {
@@ -255,6 +303,8 @@ describe("Lobby with storage blocked", () => {
       ),
     );
     mountSetup();
+    lobby.saveName();
+    expect(cbs.onNameChange).not.toHaveBeenCalled();
     click(steering("buttons"));
     expect(lobby.playerName).toMatch(/^Racer\d{3}$/);
     expect(lobby.selectedVariant).toBe(FREE);
@@ -281,6 +331,9 @@ describe("Lobby broadcasts", () => {
     lobby.setRooms(rooms);
     lobby.setLeaderboard(entries);
     const before = rendered();
+    expect(before[0]?.textContent).toContain("Room");
+    expect(before[1]?.getAttribute("data-replay")).toBe("Alice");
+    expect(before[2]?.textContent).toBeTruthy();
     lobby.setRooms(structuredClone(rooms));
     lobby.setLeaderboard(structuredClone(entries));
     rendered().forEach((node, i) => expect(node).toBe(before[i]));
@@ -763,7 +816,7 @@ describe("Lobby Garage picker", () => {
     mount();
     enterSettings();
     q<HTMLInputElement>("#driver-name").value = "Night Driver";
-    q<HTMLInputElement>(".create-form input").value = "Final lap";
+    q<HTMLInputElement>(".room-name-field input").value = "Final lap";
     click(track("stormhaven"));
     click(diff("hard"));
     click("[data-change-car]");
@@ -771,9 +824,11 @@ describe("Lobby Garage picker", () => {
     selectCar("van");
     enterSettings();
     expect(lobby.playerName).toBe("Night Driver");
-    expect(q<HTMLInputElement>(".create-form input").value).toBe("Final lap");
+    expect(q<HTMLInputElement>(".room-name-field input").value).toBe("Final lap");
     expect(checked(track("stormhaven"))).toBe("true");
     expect(checked(diff("hard"))).toBe("true");
+    submitForm();
+    expect(cbs.onCreate).toHaveBeenCalledWith("Final lap", "stormhaven", "hard");
   });
 
   it("supports arrow navigation from the car stage and does not intercept typing", () => {
@@ -821,15 +876,23 @@ describe("Lobby Garage picker", () => {
   it("switches setup panels without losing the race form or pacer", () => {
     mount();
     enterSettings();
-    q<HTMLInputElement>(".create-form input").value = "Last light";
+    q<HTMLInputElement>(".room-name-field input").value = "Last light";
+    lobby.setRooms([
+      { id: "r1", name: "Existing", players: 1, track: "sunset-ridge", difficulty: "medium" },
+    ]);
+    click('[name="room-choice"][value="r1"]');
+    expect(q(".room-name-field").hidden).toBe(true);
+    click('[name="room-choice"][value=""]');
     pickPacer("ai");
     click('[data-setup-tab="records"]');
     expect(q('[data-setup-panel="race"]').hidden).toBe(true);
     expect(q('[data-setup-panel="records"]').hidden).toBe(false);
     click('[data-setup-tab="race"]');
-    expect(q<HTMLInputElement>(".create-form input").value).toBe("Last light");
+    expect(q<HTMLInputElement>(".room-name-field input").value).toBe("Last light");
     expect(lobby.armedPacer?.kind).toBe("ai");
     expect(parent.querySelectorAll('[data-setup-tab][tabindex="0"]')).toHaveLength(1);
+    submitForm();
+    expect(cbs.onCreate).toHaveBeenCalledWith("Last light", "sunset-ridge", "medium");
   });
 });
 
@@ -1528,7 +1591,16 @@ describe("Lobby desktop update notice", () => {
 describe("Lobby deferred updates while hidden", () => {
   beforeEach(mountSetup);
 
-  it("defers DOM rebuilds while hidden during a race and flushes them on show()", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  it.each([false, true])("allows only idle board work before show (idle API: %s)", (idle) => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "requestIdleCallback",
+      idle ? (task: () => void) => setTimeout(task, 1) : undefined,
+    );
     const roomsBefore = q(".room-list").innerHTML;
     const boardBefore = q(".lb-list").innerHTML;
     lobby.hide();
@@ -1560,7 +1632,10 @@ describe("Lobby deferred updates while hidden", () => {
     expect(q(".lb-list").innerHTML).toBe(boardBefore);
     expect(q(".daily").hidden).toBe(true);
     expect(lobby.standings).toHaveLength(1);
-
+    vi.advanceTimersByTime(500);
+    expect(names()).toEqual(["Zoe"]);
+    expect(q(".room-list").innerHTML).toBe(roomsBefore);
+    expect(q(".daily").hidden).toBe(true);
     lobby.show();
     expect(q(".room-list").textContent).toContain("Mid-Race Room");
     expect(names()).toEqual(["Zoe"]);

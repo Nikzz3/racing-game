@@ -3,7 +3,7 @@ import {
   COUNTDOWN_MS,
   GRACE_MS,
   GRID_SIZE,
-  pacerCheckpointTimes,
+  recordedLapTimes,
   RACE_LAPS,
   RESULTS_MS,
   type EntrantStatus,
@@ -52,7 +52,7 @@ interface PacerLap {
 }
 
 function pacerLap(frames: ReplayFrame[], track: Track): PacerLap {
-  const [, ...afterLine] = pacerCheckpointTimes(frames, track.checkpoints);
+  const [, ...afterLine] = recordedLapTimes(frames, track);
   return { ms: lapMs(frames), checkpointMs: afterLine.filter((ms) => ms !== null) };
 }
 

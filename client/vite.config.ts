@@ -11,7 +11,7 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 // ports. CLIENT_PORT moves the Vite dev server; PORT moves the WebSocket server (read
 // by server/src/index.ts) and is mirrored into VITE_SERVER_PORT so the client dials it.
 // Both are passed to both workspaces by the root `npm run dev`.
-process.env.VITE_SERVER_PORT ??= process.env.PORT;
+if (process.env.PORT !== undefined) process.env.VITE_SERVER_PORT ??= process.env.PORT;
 const clientPort = process.env.CLIENT_PORT;
 
 export default defineConfig({

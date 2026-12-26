@@ -19,17 +19,21 @@ const { connect, send, loadAssets, paintGarage, setStartable, games, replays } =
 }));
 let lobby: LobbyCallbacks;
 let selectedVariant: Variant;
+let armHuman = false;
+const receiveReplayFrames = vi.fn();
 let reportStatus: (state: ConnectionState) => void;
 let deliver: (message: ServerMessage) => void;
-vi.mock("./net", () => ({
-  Net: class {
+vi.mock("./net", async (original) => ({
+  Net: class extends (await original<typeof import("./net")>()).Net {
     connect = connect;
     send = send;
     onMessage(callback: (message: ServerMessage) => void) {
       deliver = callback;
+      return () => {};
     }
     onStatus(callback: (state: ConnectionState) => void) {
       reportStatus = callback;
+      return () => {};
     }
   },
 }));
@@ -42,6 +46,7 @@ vi.mock("./game/game", () => ({
     onMessage(message: ServerMessage) {
       this.messages.push(message);
     }
+    receiveReplayFrames = receiveReplayFrames;
     setStandings() {}
     dispose() {}
   },
@@ -66,7 +71,12 @@ vi.mock("./ui/lobby", () => ({
     prepareGarage = paintGarage;
     paintGarageThumbnails() {}
     setStartable = setStartable;
-    armedPacer = null;
+    saveName() {}
+    get armedPacer() {
+      return armHuman
+        ? { kind: "replay", name: "Ana", track: "sunset-ridge", difficulty: "medium" }
+        : null;
+    }
     constructor(_root: HTMLElement, callbacks: LobbyCallbacks) {
       lobby = callbacks;
     }
@@ -85,6 +95,8 @@ function settle(): Promise<void> {
 }
 
 beforeEach(() => {
+  armHuman = false;
+  receiveReplayFrames.mockReset();
   selectedVariant = "hatchback-sports";
   games.length = 0;
   replays.length = 0;
@@ -311,6 +323,32 @@ describe("joining a Room mid-race", () => {
   };
   const pacers: ServerMessage = { type: "racePacers", pacers: [] };
 
+  it("does not load a lobby or previous Room reply into the rearmed human Pacer", async () => {
+    new RacingApp(document.body);
+    armHuman = true;
+    lobby.onReplay("Ana", "sunset-ridge", "easy");
+    deliver(joined);
+    await vi.waitFor(() => expect(games).toHaveLength(1));
+    deliver({ type: "left" });
+    deliver(joined);
+    await vi.waitFor(() => expect(games).toHaveLength(2));
+    const ids = send.mock.calls.flatMap(([m]) => (m.type === "getReplay" ? [m.requestId] : []));
+    expect(ids).toHaveLength(3);
+    for (const requestId of ids)
+      deliver({
+        type: "replay",
+        requestId,
+        name: "Ana",
+        track: "sunset-ridge",
+        timeMs: 500,
+        frames: [[0, requestId!, 0, 0, 0]],
+      });
+    expect(receiveReplayFrames).toHaveBeenCalledExactlyOnceWith(
+      [[0, ids[2], 0, 0, 0]],
+      undefined,
+      "Ana",
+    );
+  });
   it("hands the Game the race sent while it was still loading, and forgets it on leaving", async () => {
     new RacingApp(document.body);
     deliver(joined);
@@ -370,6 +408,34 @@ describe("Replays opened from the Lobby", () => {
     expect(replays).toHaveLength(1);
   });
 
+  it.each([true, false])(
+    "correlates crossed difficulties (older first: %s)",
+    async (olderFirst) => {
+      new RacingApp(document.body);
+      lobby.onReplay("Ana", "sunset-ridge", "easy");
+      lobby.onReplay("Ana", "sunset-ridge", "hard");
+      const replies = send.mock.calls.flatMap(([req]) =>
+        req.type === "getReplay" ? [{ ...replay, requestId: req.requestId }] : [],
+      );
+      expect(replies[0].requestId).toBeDefined();
+      deliver(replies[olderFirst ? 0 : 1]);
+      await settle();
+      expect(replays).toHaveLength(olderFirst ? 0 : 1);
+      deliver(replies[olderFirst ? 1 : 0]);
+      await settle();
+      expect(replays).toEqual([{ disposed: false }]);
+    },
+  );
+  it("discards ambiguous untagged replies across a view change", async () => {
+    new RacingApp(document.body);
+    lobby.onReplay("Ana", "sunset-ridge", "easy");
+    deliver({ type: "left" });
+    lobby.onReplay("Ana", "sunset-ridge", "hard");
+    deliver(replay);
+    deliver(replay);
+    await settle();
+    expect(replays).toHaveLength(0);
+  });
   it("keep playing when the connection drops", async () => {
     new RacingApp(document.body);
     lobby.onReplay("Ana", "sunset-ridge", "medium");

@@ -5,6 +5,31 @@ export type ConnectionState = "connected" | "connecting" | "offline";
 export const MAX_STATE_BUFFERED_BYTES = 16_384;
 
 export class Net {
+  private replaySequence = 0;
+  private currentReplay: { key: string; id: number } | null = null;
+  // Old servers omit IDs. Discard the entire overlapping batch if its replies
+  // cannot be distinguished, including requests made by a previous view.
+  private readonly pendingReplays = new Map<string, number>();
+  requestReplay(request: Extract<ClientMessage, { type: "getReplay" }>): void {
+    const key = request.track + ":" + request.name;
+    const id = ++this.replaySequence;
+    this.currentReplay = { key, id };
+    this.pendingReplays.set(key, (this.pendingReplays.get(key) ?? 0) + 1);
+    this.send({ ...request, requestId: id });
+  }
+  cancelReplay(): void {
+    this.currentReplay = null;
+  }
+  acceptReplay(reply: Extract<ServerMessage, { type: "replay" }>): boolean {
+    const key = reply.track + ":" + reply.name;
+    const count = this.pendingReplays.get(key) ?? 0;
+    if (count > 1) this.pendingReplays.set(key, count - 1);
+    else this.pendingReplays.delete(key);
+    if (this.currentReplay?.key !== key) return false;
+    if (reply.requestId !== undefined && reply.requestId !== this.currentReplay.id) return false;
+    this.currentReplay = null;
+    return reply.requestId !== undefined || count === 1;
+  }
   private socket: WebSocket | null = null;
   private cancelConnection: (() => void) | null = null;
   private readonly messages = new Set<(message: ServerMessage) => void>();
@@ -14,6 +39,8 @@ export class Net {
   }
   connect(url: string): Promise<void> {
     this.cancelConnection?.();
+    this.cancelReplay();
+    this.pendingReplays.clear();
     const previous = this.socket;
     this.socket = null;
     previous?.close();

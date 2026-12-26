@@ -1,7 +1,14 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import * as THREE from "three";
 import { nearestCenterline, SCENE_PRESETS, SUNSET_RIDGE, type ScenePreset } from "@racing/shared";
-import { createScene, disposeRenderer, disposeWorld, updateSun, type SceneBundle } from "./scene";
+import {
+  renderWorld,
+  createScene,
+  disposeRenderer,
+  disposeWorld,
+  updateSun,
+  type SceneBundle,
+} from "./scene";
 import { buildTrack } from "./trackMesh";
 import { registerLibrary } from "./models";
 import { capPixelRatio, downgradeQuality, type RenderQuality } from "./quality";
@@ -691,4 +698,53 @@ describe("disposeRenderer", () => {
     expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
     expect(renderer.dispose).toHaveBeenCalledOnce();
   });
+});
+
+it.each(["shadow", "probe"])("restores a failed %s bake and retries", (failure) => {
+  const bundle = world(undefined, MEDIUM_QUALITY);
+  const actor = new THREE.Group();
+  actor.userData.actor = true;
+  const caster = new THREE.Mesh();
+  caster.castShadow = false;
+  bundle.scene.add(actor, caster);
+  const disk = skyOf(bundle).material.uniforms.disk.value as THREE.Color;
+  const original = disk.clone(),
+    children = [...bundle.scene.children];
+  const render = vi.fn(),
+    dispose = vi.fn();
+  const fromScene = vi
+    .spyOn(THREE.PMREMGenerator.prototype, "fromScene")
+    .mockReturnValue(new THREE.WebGLRenderTarget());
+  const cleanup = vi.spyOn(THREE.PMREMGenerator.prototype, "dispose").mockImplementation(dispose);
+  const baked = {
+    done: false,
+    casters: [caster],
+    start: SUNSET_RIDGE.samples[0],
+    probe: new THREE.WebGLRenderTarget(),
+    circuit: new THREE.DirectionalLight(),
+    handleEvent() {},
+  };
+  const draw = () =>
+    renderWorld({
+      ...bundle,
+      baked,
+      pipeline: { render } as unknown as NonNullable<SceneBundle["pipeline"]>,
+    });
+  try {
+    (failure === "shadow" ? render : fromScene).mockImplementationOnce(() => {
+      throw new Error("injected");
+    });
+    expect(draw).toThrow("injected");
+    expect(baked.done).toBe(false);
+    expect(actor.visible).toBe(true);
+    expect(caster.castShadow).toBe(false);
+    expect(bundle.scene.children).toEqual(children);
+    expect(disk.equals(original)).toBe(true);
+    if (failure === "probe") expect(dispose).toHaveBeenCalledOnce();
+    draw();
+    expect(baked.done).toBe(true);
+  } finally {
+    fromScene.mockRestore();
+    cleanup.mockRestore();
+  }
 });

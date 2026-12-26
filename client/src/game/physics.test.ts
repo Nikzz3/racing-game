@@ -80,15 +80,32 @@ describe("CarPhysics.advance — fixed-step accumulator", () => {
 
   it("resets surface state and accumulated time when respawning", () => {
     const car = spawned();
-    car.onTrack = false;
     car.advance(0.4, FULL_THROTTLE);
+    expect(car.backlog).toBeGreaterThan(0);
+    car.onTrack = false;
     car.spawnAtSample(TRACK_DIVISIONS - 14, 0);
+    expect(car.backlog).toBe(0);
     car.advance(0, FULL_THROTTLE);
     expect(car.onTrack).toBe(true);
     expect(car.speed).toBe(0);
   });
 
-  it("is frame-rate independent on track: 30fps vs 144fps", () => {
+  it("keeps speed and pose consistent on the road", () => {
+    const drive = (fps: number) => {
+      const car = spawned();
+      for (let i = 0; i < fps / 2; i++) {
+        car.advance(1 / fps, FULL_THROTTLE);
+        expect(car.onTrack).toBe(true);
+      }
+      // Move both clocks just past the step boundary to avoid floating-point rounding.
+      car.advance(0.000001, FULL_THROTTLE);
+      expect(car.onTrack).toBe(true);
+      expect(car.speed).toBeGreaterThan(20);
+      return car;
+    };
+    expectSameState(drive(30), drive(144), 5);
+  });
+  it("is frame-rate independent across road and grass: 30fps vs 144fps", () => {
     const car30 = driveAt(30, 3, FULL_THROTTLE);
     const car144 = driveAt(144, 3, FULL_THROTTLE);
     expect(car30.speed).toBeCloseTo(car144.speed, 4);

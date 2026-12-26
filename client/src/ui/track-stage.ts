@@ -40,32 +40,37 @@ export class TrackStage {
     const canvas = this.renderer.domElement;
     canvas.setAttribute("aria-hidden", "true");
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
-    host.append(canvas);
-    this.camera.position.set(0, 7.5, 9.5);
-    this.camera.lookAt(0, 0, 0);
-    this.light.position.set(-6, 5, -3);
-    this.light.castShadow = this.quality.shadows;
-    this.light.shadow.mapSize.set(1024, 1024);
-    this.light.shadow.normalBias = 0.04;
-    Object.assign(this.light.shadow.camera, {
-      left: -5,
-      right: 5,
-      top: 5,
-      bottom: -5,
-      near: 0.1,
-      far: 30,
-    });
-    // The circuit is a model on a table in the garage, so the garage's light falls on it.
-    this.scene.environment = workshopLight();
-    this.scene.environmentIntensity = 0.42;
-    this.scene.add(this.light);
-    if (this.quality.tier === "low" || !this.scene.environment)
-      this.scene.add(new THREE.HemisphereLight(0xe5e7fa, 0x342319, 1.3));
-    this.observer = new ResizeObserver(this.resize);
-    this.observer.observe(host);
-    document.addEventListener("visibilitychange", this.visibility);
-    this.motion.addEventListener("change", this.resize);
-    this.resize();
+    try {
+      host.append(canvas);
+      this.camera.position.set(0, 7.5, 9.5);
+      this.camera.lookAt(0, 0, 0);
+      this.light.position.set(-6, 5, -3);
+      this.light.castShadow = this.quality.shadows;
+      this.light.shadow.mapSize.set(1024, 1024);
+      this.light.shadow.normalBias = 0.04;
+      Object.assign(this.light.shadow.camera, {
+        left: -5,
+        right: 5,
+        top: 5,
+        bottom: -5,
+        near: 0.1,
+        far: 30,
+      });
+      // The circuit is a model on a table in the garage, so the garage's light falls on it.
+      this.scene.environment = workshopLight();
+      this.scene.environmentIntensity = 0.42;
+      this.scene.add(this.light);
+      if (this.quality.tier === "low" || !this.scene.environment)
+        this.scene.add(new THREE.HemisphereLight(0xe5e7fa, 0x342319, 1.3));
+      this.observer = new ResizeObserver(this.resize);
+      this.observer.observe(host);
+      document.addEventListener("visibilitychange", this.visibility);
+      this.motion.addEventListener("change", this.resize);
+      this.resize();
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   setTrack(slug: TrackSlug, direction = 1): void {
@@ -162,7 +167,7 @@ export class TrackStage {
     if (this.disposed) return;
     this.disposed = true;
     cancelAnimationFrame(this.animation);
-    this.observer.disconnect();
+    this.observer?.disconnect();
     document.removeEventListener("visibilitychange", this.visibility);
     this.motion.removeEventListener("change", this.resize);
     this.clearModel();

@@ -86,7 +86,13 @@ export type ClientMessage =
   | { type: "respawn" }
   /** Call a race in the sender's Room; ignored while one is already counting down or running. */
   | { type: "startRace"; format: RaceFormat }
-  | { type: "getReplay"; name: string; difficulty: Difficulty; track: TrackSlug }
+  | {
+      type: "getReplay";
+      requestId?: number;
+      name: string;
+      difficulty: Difficulty;
+      track: TrackSlug;
+    }
   | { type: "getStandings"; name: string }
   | {
       type: "state";
@@ -138,6 +144,9 @@ const PARSERS: {
     isString(v.name)
       ? {
           type: "getReplay",
+          ...(isFiniteNumber(v.requestId) && Number.isSafeInteger(v.requestId) && v.requestId > 0
+            ? { requestId: v.requestId }
+            : {}),
           name: v.name,
           difficulty: asDifficulty(v.difficulty),
           track: asTrackSlug(v.track),
@@ -221,6 +230,7 @@ export type ServerMessage =
   | { type: "daily"; board: DailyBoard }
   | {
       type: "replay";
+      requestId?: number;
       name: string;
       track: TrackSlug;
       timeMs: number;

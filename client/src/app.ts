@@ -38,11 +38,7 @@ export class RacingApp {
   private connected = false;
   /** From asking to enter a Room until its Game exists; Create, Join and Daily wait meanwhile. */
   private joining = false;
-  /**
-   * The Replay the Lobby asked for. Only its reply opens the viewer: a Pacer's or
-   * Rival's asked for in a Room can arrive after leaving it.
-   */
-  private lobbyReplay: { name: string; track: TrackSlug } | null = null;
+
   private notice: HTMLElement | null = null;
   /**
    * The Room's latest race and its grid Pacers. A driver joining mid-race is sent
@@ -64,8 +60,8 @@ export class RacingApp {
           this.enterRoom({ type: "createRoom", roomName, track, difficulty }),
         onJoin: (roomId) => this.enterRoom({ type: "joinRoom", roomId }),
         onReplay: (name, track, difficulty) => {
-          this.lobbyReplay = { name, track };
-          this.net.send({ type: "getReplay", name, track, difficulty });
+          this.revision++;
+          this.net.requestReplay({ type: "getReplay", name, track, difficulty });
         },
         onVariantChange: () => this.hello(),
         onNameChange: () => this.requestStandings(),
@@ -201,7 +197,9 @@ export class RacingApp {
   ): void {
     if (!this.connected || this.joining) return;
     this.setJoining(true);
-    this.lobbyReplay = null;
+    this.net.cancelReplay();
+    // Drive now bypasses both the name change event and the setup form.
+    if (variant !== undefined) this.lobby.saveName();
     this.hello(variant);
     this.net.send(message);
   }
@@ -222,6 +220,7 @@ export class RacingApp {
     this.net.send({ type: "getStandings", name: this.lobby.playerName });
   }
   private returnToLobby(): void {
+    this.net.cancelReplay();
     this.revision++;
     this.setJoining(false);
     this.race = null;
@@ -278,13 +277,12 @@ export class RacingApp {
         if (this.view instanceof Game) this.view.onMessage(message);
         return;
       case "replay": {
+        if (!this.net.acceptReplay(message)) return;
         if (this.view instanceof Game) {
           this.view.receiveReplayFrames(message.frames, message.variant, message.name);
           return;
         }
-        const asked = this.lobbyReplay;
-        if (asked?.name !== message.name || asked.track !== message.track) return;
-        this.lobbyReplay = null;
+
         await this.openReplay(
           message.name,
           message.track,
@@ -332,7 +330,7 @@ export class RacingApp {
           }
           if (pacer?.kind === "ai") game.receiveReplayFrames(pacer.frames, pacer.variant);
           if (pacer?.kind === "replay")
-            this.net.send({
+            this.net.requestReplay({
               type: "getReplay",
               name: pacer.name,
               track: pacer.track,
@@ -363,6 +361,7 @@ export class RacingApp {
     claimedRevision?: number,
   ): Promise<void> {
     if (this.view instanceof Game || this.joining || frames.length < 2) return;
+    this.net.cancelReplay();
     const revision = claimedRevision ?? ++this.revision;
     if (claimedRevision === undefined) {
       this.view?.dispose();
@@ -392,6 +391,7 @@ export class RacingApp {
   /** Replays the bundled Jev Lap in Jev's car, with Jev's decisions alongside. */
   private async openJevLap(): Promise<void> {
     if (this.view instanceof Game || this.joining) return;
+    this.net.cancelReplay();
     const revision = ++this.revision;
     this.view?.dispose();
     this.view = null;

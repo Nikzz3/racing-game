@@ -78,6 +78,7 @@ it("climbs the Rival ladder after laps, ignoring a Replay asked for before a swa
   window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyN" }));
   expect(sent).toHaveBeenLastCalledWith({
     type: "getReplay",
+    requestId: expect.any(Number),
     name: "Ana",
     track: "sunset-ridge",
     difficulty: "medium",

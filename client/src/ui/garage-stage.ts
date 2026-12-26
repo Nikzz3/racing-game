@@ -146,20 +146,25 @@ export class GarageStage {
     this.scene.add(this.cars);
     // Touch the DOM last so a failed GPU setup leaves nothing behind for the
     // still-preview fallback to clean up.
-    host.append(canvas);
-    if (garage) host.classList.add("has-garage-environment");
-    this.observer = new ResizeObserver(this.resize);
-    this.observer.observe(host);
-    document.addEventListener("visibilitychange", this.visibility);
-    this.motion.addEventListener("change", this.motionChanged);
-    host.classList.add("has-live-car");
-    interactionHost.classList.add("can-rotate-car");
-    interactionHost.addEventListener("pointerdown", this.pointerDown);
-    interactionHost.addEventListener("pointermove", this.pointerMove);
-    interactionHost.addEventListener("pointerup", this.pointerEnd);
-    interactionHost.addEventListener("pointercancel", this.pointerEnd);
-    interactionHost.addEventListener("lostpointercapture", this.pointerEnd);
-    this.resize();
+    try {
+      host.append(canvas);
+      if (garage) host.classList.add("has-garage-environment");
+      this.observer = new ResizeObserver(this.resize);
+      this.observer.observe(host);
+      document.addEventListener("visibilitychange", this.visibility);
+      this.motion.addEventListener("change", this.motionChanged);
+      host.classList.add("has-live-car");
+      interactionHost.classList.add("can-rotate-car");
+      interactionHost.addEventListener("pointerdown", this.pointerDown);
+      interactionHost.addEventListener("pointermove", this.pointerMove);
+      interactionHost.addEventListener("pointerup", this.pointerEnd);
+      interactionHost.addEventListener("pointercancel", this.pointerEnd);
+      interactionHost.addEventListener("lostpointercapture", this.pointerEnd);
+      this.resize();
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
 
   /** The light the paint and glass mirror: the photographed workshop, or a synthetic studio. */
@@ -352,7 +357,7 @@ export class GarageStage {
     this.interactionHost.removeEventListener("lostpointercapture", this.pointerEnd);
     this.interactionHost.classList.remove("can-rotate-car");
     cancelAnimationFrame(this.animation);
-    this.observer.disconnect();
+    this.observer?.disconnect();
     document.removeEventListener("visibilitychange", this.visibility);
     this.motion.removeEventListener("change", this.motionChanged);
     for (const car of this.cars.children) {

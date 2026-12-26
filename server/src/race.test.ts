@@ -6,10 +6,13 @@ import {
   RACE_LAPS,
   RESULTS_MS,
   SUNSET_RIDGE,
+  TRACKS,
+  reachedCheckpoint,
   type RaceFormat,
   type RacePacer,
   type ReplayFrame,
 } from "@racing/shared";
+import { makeFrame } from "./replay";
 import { gridPacers, MAX_LAP_MS, Race } from "./race";
 
 const CHECKPOINTS = SUNSET_RIDGE.checkpoints;
@@ -177,6 +180,42 @@ describe("knockout", () => {
 });
 
 describe("grid Pacers", () => {
+  describe.each(TRACKS)("$name", (track) => {
+    it.each([
+      [-9, 0.1],
+      [0, 0.1],
+      [9, 0.1],
+      [-9, 0.0001],
+      [9, 0.0001],
+      [0, -7.99999],
+    ])("ranks the recorded lap from %f m lateral and %f m forward", (offset, forward) => {
+      const gates = track.checkpoints,
+        line = gates[0];
+      const frames: ReplayFrame[] = [...gates, line].map(({ x, z }, i) => [5000 * i, x, z, 0, 0]);
+      frames[0][1] += forward * line.dirX - offset * line.dirZ;
+      frames[0][2] += forward * line.dirZ + offset * line.dirX;
+      expect(reachedCheckpoint(gates, 0, frames[0][1], frames[0][2])).toBe(0);
+      frames[0] = makeFrame(...frames[0]);
+      const race = new Race(
+        "race",
+        track,
+        [{ id: "ava", name: "Ava" }],
+        [{ id: "p", name: "P", frames }],
+        0,
+      );
+      race.tick(GO);
+      for (let k = 1; k < gates.length; k++) {
+        const now = GO + k * 5000 + 1000;
+        race.driverProgress(
+          "ava",
+          { laps: 0, next: (k + 1) % gates.length, lapStartT: GO, missedCheckpoints: 0 },
+          now,
+        );
+        expect(positions(race, now)).toEqual(["p racing", "ava racing"]);
+      }
+      expect(race.tick(GO + 5000 * gates.length)?.entrants[0]).toMatchObject({ id: "p", laps: 1 });
+    });
+  });
   it("drive their recorded lap from the line at GO, looping it, and finish like drivers", () => {
     const ranked = callRace("race", ["ava"], [pacer("pacer:1", 60_000)]);
     ranked.tick(GO);

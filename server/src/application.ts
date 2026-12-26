@@ -122,6 +122,7 @@ export class RacingApplication {
       },
       (error) => {
         if (this.leaderboardLoad === load) this.leaderboardLoad = null;
+        if (seq !== this.leaderboardSeq) return this.leaderboard ?? this.loadLeaderboard();
         throw error;
       },
     );
@@ -322,7 +323,13 @@ export class RacingApplication {
       });
       return;
     }
-    send(player.ws, { type: "replay", name, track: message.track, ...replay });
+    send(player.ws, {
+      type: "replay",
+      requestId: message.requestId,
+      name,
+      track: message.track,
+      ...replay,
+    });
   }
 
   /** Standings are background state, so a failed lookup is only logged, never shown. */
@@ -363,8 +370,11 @@ export class RacingApplication {
           // tag with a sequence number so an older concurrent read cannot overwrite a newer one.
           this.invalidateLeaderboard();
           const seq = this.leaderboardSeq;
-          const entries = await topEntries();
-          if (seq === this.leaderboardSeq) {
+          const entries = await topEntries().catch((error) => {
+            console.error("Failed to refresh leaderboard after saving lap:", error);
+            return null;
+          });
+          if (entries && seq === this.leaderboardSeq) {
             this.leaderboard = entries;
             this.leaderboardAt = Date.now();
             this.leaderboardLoad = null;

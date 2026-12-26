@@ -82,13 +82,17 @@ describe("getReplay variant round-trip", () => {
     vi.mocked(pool.query).mockResolvedValue({
       rows: [{ time_ms: 61_000, frames: FRAMES, variant: null }],
     } as never);
-    expect((await getReplay("Ava", "sunset-ridge", "medium"))?.variant).toBeUndefined();
+    const replay = await getReplay("Ava", "sunset-ridge", "medium");
+    expect(replay).toMatchObject({ timeMs: 61000, frames: FRAMES });
+    expect(replay?.variant).toBeUndefined();
   });
 
   it("never echoes an unvalidated stored string", async () => {
     vi.mocked(pool.query).mockResolvedValue({
       rows: [{ time_ms: 61_000, frames: FRAMES, variant: "warthog" }],
     } as never);
-    expect((await getReplay("Ava", "sunset-ridge", "medium"))?.variant).toBeUndefined();
+    const replay = await getReplay("Ava", "sunset-ridge", "medium");
+    expect(replay).toMatchObject({ timeMs: 61000, frames: FRAMES });
+    expect(replay?.variant).toBeUndefined();
   });
 });

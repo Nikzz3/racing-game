@@ -23,9 +23,8 @@ describe.each(TRACKS)("CheckpointTracker on $track.id", ({ track }) => {
   it("does not count a lap when a checkpoint is skipped", () => {
     const tracker = new CheckpointTracker(cps);
     at(tracker, 0, 0);
-    for (let k = 1; k <= 4; k++) at(tracker, k, k * 60);
-    expect(at(tracker, 6, 5 * 60)).toBeNull();
-    expect(at(tracker, 0, 12 * 60)).toBeNull();
+    for (let k = 1; k < cps.length; k++) if (k !== 5) expect(at(tracker, k, k * 60)).toBeNull();
+    expect(at(tracker, 0, cps.length * 60)).toBeNull();
   });
 
   it("ignores a position outside the checkpoint radius", () => {

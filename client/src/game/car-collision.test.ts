@@ -10,6 +10,18 @@ function obstacle(x: number, z: number, heading = 0, side: 1 | -1 = 1): CarObsta
 }
 
 describe("carContact", () => {
+  it.each([
+    [0, 0],
+    [0, Math.PI / 2],
+    [Math.PI / 2 - 0.0001, Math.PI / 2 + 0.0001],
+  ])("agrees on a separation axis at headings %f and %f", (a, b) => {
+    const left = carContact(car(0, 0, a), obstacle(0, 0, b, 1))!;
+    const right = carContact(car(0, 0, b), obstacle(0, 0, a, -1))!;
+    expect(left.depth).toBeCloseTo(right.depth);
+    expect(Math.hypot(left.nx, left.nz)).toBeCloseTo(1);
+    expect(left.nx).toBeCloseTo(-right.nx);
+    expect(left.nz).toBeCloseTo(-right.nz);
+  });
   it("ignores cars that are clear of each other", () => {
     expect(carContact(car(0, 0), obstacle(CAR_HALF_WIDTH * 2 + 0.01, 0))).toBeNull();
     expect(carContact(car(0, 0), obstacle(0, CAR_HALF_LENGTH * 2 + 0.01))).toBeNull();

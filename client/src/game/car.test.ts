@@ -65,7 +65,15 @@ describe("createCarMesh fitting", () => {
     }
   });
 
-  it("uses a 2-triangle contact shadow, disables shadow casting on transparent lenses, and omits decorations for pacers", () => {
+  it("uses a 2-triangle contact shadow, disables shadow casting on transparent lenses, and omits decorations for pacers", async () => {
+    vi.resetModules();
+    const { createCarMesh: makeCar } = await import("./car");
+    const { getModel: model } = await import("./models");
+    vi.stubGlobal("document", {
+      createElement: () => ({
+        getContext: () => ({ fillRect() {}, strokeRect() {}, fillText() {} }),
+      }),
+    });
     const source = new THREE.Group();
     const opaque = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 4), new THREE.MeshStandardMaterial());
     const lens = new THREE.Mesh(
@@ -73,9 +81,9 @@ describe("createCarMesh fitting", () => {
       new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.2 }),
     );
     source.add(opaque, lens);
-    vi.mocked(getModel).mockReturnValue(source);
+    vi.mocked(model).mockReturnValue(source);
     try {
-      const car = createCarMesh("a", undefined, "taxi");
+      const car = makeCar("a", undefined, "taxi");
       const contact = car.getObjectByName("contact-shadow") as THREE.Mesh;
       expect(contact).toBeInstanceOf(THREE.Mesh);
       expect(contact.geometry.index!.count / 3).toBe(2);
@@ -85,14 +93,16 @@ describe("createCarMesh fitting", () => {
       expect((body.children[0] as THREE.Mesh).castShadow).toBe(true);
       expect((body.children[1] as THREE.Mesh).castShadow).toBe(false);
 
-      const pacerCar = createCarMesh("a", undefined, "taxi", {
+      expect(car.getObjectByName("number-plate")).toBeDefined();
+      const pacerCar = makeCar("a", undefined, "taxi", {
         contactShadow: false,
         numberPlate: false,
       });
       expect(pacerCar.getObjectByName("contact-shadow")).toBeUndefined();
       expect(pacerCar.getObjectByName("number-plate")).toBeUndefined();
     } finally {
-      vi.mocked(getModel).mockReset().mockReturnValue(null);
+      vi.unstubAllGlobals();
+      vi.mocked(model).mockReset().mockReturnValue(null);
     }
   });
 
