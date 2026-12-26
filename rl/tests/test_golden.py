@@ -28,6 +28,7 @@ TRAJECTORY_SCENARIOS = [
     ("straight_throttle_medium", "medium"),
     ("wall_collision_medium", "medium"),
     ("off_track_grass_medium", "medium"),
+    ("grass_cap_medium", "medium"),
     ("reverse_medium", "medium"),
     ("straight_throttle_easy", "easy"),
     ("straight_throttle_hard", "hard"),
@@ -82,12 +83,21 @@ def test_wall_collision_scenario_hits_the_barrier(golden_scenarios):
 
 
 def test_grass_scenario_reaches_the_grass_speed_cap(golden_scenarios):
-    trajectory = golden_scenarios["off_track_grass_medium"]["trajectory"]
-    assert any(s["speed"] <= 9.01 for s in trajectory), "off_track scenario never reached grass speed cap"
+    scenario = golden_scenarios["grass_cap_medium"]
+    state = spawn_at_sample(SPAWN_SAMPLE, 0.0)
+    grass = []
+    for inp, pose in zip(scenario["inputs"], scenario["trajectory"]):
+        state = step(state, inp, 1 / 60, "medium")
+        assert not state.touching_wall
+        if not state.on_track:
+            grass.append(pose["speed"])
+    assert max(grass) > 9
+    assert grass[-5:] == pytest.approx([8.9] * 5)
 
 
 def test_reverse_scenario_respects_the_reverse_speed_clamp(golden_scenarios):
     min_speed = min(s["speed"] for s in golden_scenarios["reverse_medium"]["trajectory"])
+    assert min_speed == pytest.approx(-14.0)
     assert min_speed >= -14.001, f"speed went below reverse limit: {min_speed}"
 
 

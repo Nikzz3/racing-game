@@ -4,6 +4,18 @@ A Python port of the game's car physics (`physics.py`), a Gymnasium environment
 (`env.py`), and a PPO trainer (`train.py`) that learns a driving policy and exports it
 to `policy.json` for the TypeScript client to run.
 
+## Reproducing the checked-in policy
+
+Use revision `cb4151b` for the policy, training configuration and progress
+record. That environment charged 2.0 per wall-contact step. Current training
+charges 0.0005 times the squared pre-impact speed. Retraining may vary.
+
+The historical plateau descriptions in `train_config.json` and
+`training_progress.json` combine different windows. The first five-point
+plateau spans steps 850,000–1,050,000 (1.103% variation). The final window
+spans 1,800,000–2,000,000 (0.843%). New runs report the first window and
+keep Python estimates separate from the independently validated Node lap.
+
 ## Installation
 
 Requires **Python ≥ 3.11**. From the `rl/` directory, install the package with the

@@ -45,3 +45,21 @@ class TestDetectPlateau:
     def test_false_when_still_improving(self):
         # Last 5 still show clear upward trend (10% range)
         assert detect_plateau([195.0, 198.0, 202.0, 206.0, 208.7]) is False
+
+
+def test_first_plateau_keeps_actual_step_ids_and_survives_zero_tail():
+    from train import plateau_snapshot
+    rewards = [99, 100, 99, 99, 100]
+    log = [{"timesteps": t} for t in [10, 20, 40, 50, 60]]
+    first = plateau_snapshot(log, rewards, 5, 1.5)
+    rewards.extend([0] * 5)
+    assert first == {"start": 10, "end": 60, "variation_pct": 1.0}
+    assert plateau_snapshot(log, rewards, 5, 1.5) is None
+
+
+def test_proxy_lap_can_be_incomplete():
+    from train import proxy_record
+    for lap in [None, 23.82]:
+        record = proxy_record([{"mean_lap_time_s": lap}])
+        assert record["lap_time_s"] == lap
+        assert (record["speedup_pct"] is None) == (lap is None)

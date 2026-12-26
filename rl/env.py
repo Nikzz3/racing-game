@@ -123,7 +123,11 @@ class TimeTrialEnv(gym.Env):
         # racing line. Loaded only when the bonus is enabled, so environments
         # without the reference file behave exactly as before.
         self._line_target = None
+        if not math.isfinite(line_reward_coef):
+            raise ValueError("line_reward_coef must be finite")
         if line_reward_coef > 0.0:
+            if not math.isfinite(line_reward_sigma) or line_reward_sigma <= 0:
+                raise ValueError("line_reward_sigma must be positive and finite")
             line_path = os.path.join(os.path.dirname(__file__), "experiments", "racing_line.json")
             with open(line_path) as f:
                 alpha = np.asarray(json.load(f)["alpha"], dtype=np.float64)
@@ -198,9 +202,8 @@ class TimeTrialEnv(gym.Env):
         if self._line_target is not None:
             s = self._samples[self._state.center_index]
             error = _signed_lateral(self._state, s) - self._line_target[self._state.center_index]
-            line_bonus = self.line_reward_coef * math.exp(
-                -(error * error) / (self._line_sigma * self._line_sigma)
-            )
+            scaled = error / self._line_sigma
+            line_bonus = self.line_reward_coef * math.exp(-scaled * scaled)
 
         reward = float(progress + wall_penalty + offtrack_penalty + line_bonus)
 

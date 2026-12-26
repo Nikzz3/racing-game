@@ -48,6 +48,27 @@ def detect_plateau(reward_history, window=5, threshold_pct=1.5):
     return (best - min(recent)) / best * 100.0 < threshold_pct
 
 
+def plateau_snapshot(log, history, window, threshold):
+    if not detect_plateau(history, window, threshold):
+        return None
+    recent = history[-window:]
+    return {
+        "start": log[-window]["timesteps"],
+        "end": log[-1]["timesteps"],
+        "variation_pct": (max(recent) - min(recent)) / max(recent) * 100,
+    }
+
+
+def proxy_record(eval_laps):
+    lap = eval_laps[-1]["mean_lap_time_s"] if eval_laps else None
+    return {
+        "lap_time_s": lap,
+        "autopilot_baseline_s": AUTOPILOT_BASELINE_S,
+        "speedup_pct": (round((AUTOPILOT_BASELINE_S - lap) / AUTOPILOT_BASELINE_S * 100, 1)
+                        if lap is not None else None),
+    }
+
+
 def _make_env(line_reward_coef, line_reward_sigma):
     def _init():
         from env import TimeTrialEnv
@@ -131,7 +152,7 @@ def train(
     reward_log = []
     eval_laps = []
     reward_history = []
-    plateau_at = None
+    plateau = None
 
     class PlateauCallback(BaseCallback):
         """Logs mean episode reward every REWARD_LOG_EVERY steps and runs a proxy eval lap every eval_freq steps."""
@@ -140,7 +161,7 @@ def train(
         _eval_last = 0
 
         def _on_step(self):
-            nonlocal plateau_at
+            nonlocal plateau
             if self.num_timesteps - self._reward_last >= REWARD_LOG_EVERY:
                 self._reward_last = self.num_timesteps
                 buf = self.model.ep_info_buffer
@@ -153,15 +174,12 @@ def train(
                     reward_history.append(mean_rew)
                     print(f"  steps={self.num_timesteps:>8d}  mean_ep_rew={mean_rew:>8.1f}")
 
-                    if plateau_at is None and detect_plateau(
-                        reward_history, window=plateau_window, threshold_pct=plateau_threshold_pct
-                    ):
-                        plateau_at = self.num_timesteps
-                        print(
-                            f"  [plateau] Detected at {plateau_at:,} steps "
-                            f"(last {plateau_window} rewards within "
-                            f"{plateau_threshold_pct}% variation) — continuing to budget."
+                    if plateau is None:
+                        plateau = plateau_snapshot(
+                            reward_log, reward_history, plateau_window, plateau_threshold_pct
                         )
+                        if plateau:
+                            print(f"  [plateau] Detected at {plateau['end']:,} steps.")
 
             if self.num_timesteps - self._eval_last >= eval_freq:
                 self._eval_last = self.num_timesteps
@@ -202,15 +220,11 @@ def train(
     env.close()
 
     if progress_output is not None:
-        if plateau_at is not None:
-            window_rewards = reward_history[-plateau_window:]
-            best = max(window_rewards)
-            variation = (best - min(window_rewards)) / best * 100.0
+        if plateau:
             plateau_verdict = (
-                f"Plateau confirmed: last {plateau_window} reward checkpoints "
-                f"({plateau_at - plateau_window * REWARD_LOG_EVERY}–{plateau_at} steps) within "
-                f"{variation:.2f}% variation (threshold {plateau_threshold_pct}%); "
-                f"training continued to {timesteps:,} steps to confirm stability."
+                f"First plateau across {plateau_window} reward checkpoints "
+                f"({plateau['start']}–{plateau['end']} steps) with "
+                f"{plateau['variation_pct']:.2f}% variation (threshold {plateau_threshold_pct}%)."
             )
         else:
             plateau_verdict = (
@@ -218,18 +232,12 @@ def train(
                 f"(threshold {plateau_threshold_pct}%, window {plateau_window})."
             )
 
-        final_lap = eval_laps[-1]["mean_lap_time_s"] if eval_laps else None
-        speedup = (
-            round((AUTOPILOT_BASELINE_S - final_lap) / AUTOPILOT_BASELINE_S * 100, 1)
-            if final_lap is not None else None
-        )
         progress = {
             "_note": (
                 "Training progress for the PPO run that produced policy.json. "
                 "Reward log captured from PlateauCallback every 50k steps; "
                 "eval_laps are Python-env proxy laps (approximate physics). "
-                "The authoritative record is validated_record, run against the "
-                "real TypeScript CarPhysics in Node."
+                "No independent Node validation has been performed by this trainer."
             ),
             "training_run": {
                 "algorithm": "PPO",
@@ -239,21 +247,15 @@ def train(
             "reward_log": reward_log,
             "eval_laps": eval_laps,
             "plateau_analysis": {
-                "detected": plateau_at is not None,
-                "detected_at_timesteps": plateau_at or timesteps,
+                "detected": plateau is not None,
+                "detected_at_timesteps": plateau["end"] if plateau else None,
+                "first_window": plateau,
                 "window_size": plateau_window,
                 "threshold_pct": plateau_threshold_pct,
                 "verdict": plateau_verdict,
             },
-            "validated_record": {
-                "lap_time_s": final_lap,
-                "autopilot_baseline_s": AUTOPILOT_BASELINE_S,
-                "speedup_pct": speedup,
-                "validation": (
-                    "Python-env proxy. Run `npm run test -w client` for the "
-                    "authoritative Node-validated record against real TypeScript CarPhysics."
-                ),
-            },
+            "python_proxy": proxy_record(eval_laps),
+            "validated_record": None,
         }
         with open(progress_output, "w") as f:
             json.dump(progress, f, indent=2)
