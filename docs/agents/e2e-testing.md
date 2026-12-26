@@ -125,8 +125,8 @@ the correct rank” belongs here. “A lap that missed a Checkpoint is not a Pla
 belongs in Vitest, even though a browser journey could demonstrate it. If a bug is
 reachable with a unit test, cover it with a unit test. A rule that lives in SQL (“a
 slower lap never overwrites a personal best”) belongs in a Postgres-backed server test
-(`server/src/test-database.ts`), which CI runs against a service container; it costs
-seconds there and a full real-time lap here.
+(`server/src/test-database.ts`), which CI runs against Postgres 17. The rule takes
+seconds to test there and a full real-time lap here.
 
 Leaderboard assertions use position and driver name. Never assert a numeric server lap
 time: server lap milliseconds follow wall-clock time and are intentionally
@@ -144,10 +144,12 @@ of real time. The server times laps off its own wall clock and rejects a faster-
 replay as implausible. Fold assertions that need a server-accepted lap into the existing
 full-lap spec before adding another.
 
-CI splits the suite over two runners (`--shard=1/2` and `2/2`), each with its own database.
-Each runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two multiplayer
-journeys overlap. Each driver gets a separate browser so one driver's race cannot block
-the other's WebGL startup in a shared GPU process. CI also skips the wrapper's throwaway
-container in favour of a Postgres 17 service container that starts before
-checkout (`E2E_DATABASE_URL`), and caches `node_modules` and the Playwright headless
-shell, keyed on the locked dependencies and on Playwright's version.
+CI runs `drive-lap.spec.ts` on its own runner so the real-time lap starts immediately.
+Three more runners split the complementary `--grep-invert` selection with Playwright's
+`--shard`. Each runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two
+multiplayer journeys overlap. Each driver gets a separate browser so one driver's race
+cannot block the other's WebGL startup in a shared GPU process.
+
+Each runner starts a disposable Postgres 17 container while restoring `node_modules`
+and the Playwright headless shell. The workflow waits for TCP readiness before passing
+that server to the wrapper via `E2E_DATABASE_URL`.
