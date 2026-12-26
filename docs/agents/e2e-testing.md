@@ -144,12 +144,12 @@ of real time. The server times laps off its own wall clock and rejects a faster-
 replay as implausible. Fold assertions that need a server-accepted lap into the existing
 full-lap spec before adding another.
 
-CI runs `drive-lap.spec.ts` on its own runner so the real-time lap starts immediately.
-Three more runners split the complementary `--grep-invert` selection with Playwright's
-`--shard`. Each runs `E2E_WORKERS=2`, limiting the runner to four browsers even when two
+CI splits the suite across five runners with Playwright's `--shard`. With 19 journeys
+that puts at most four on a runner and lets the full lap start immediately.
+Each runner uses `E2E_WORKERS=2`, limiting it to four browsers even when two
 multiplayer journeys overlap. Each driver gets a separate browser so one driver's race
 cannot block the other's WebGL startup in a shared GPU process.
 
-Each runner starts a disposable Postgres 17 container while restoring `node_modules`
-and the Playwright headless shell. The workflow waits for TCP readiness before passing
+Each runner starts a disposable Postgres 17 container in parallel with checkout,
+dependency restoration and Playwright setup. The workflow waits for TCP readiness before passing
 that server to the wrapper via `E2E_DATABASE_URL`.

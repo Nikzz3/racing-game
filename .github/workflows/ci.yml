@@ -73,7 +73,15 @@ jobs:
     env:
       SERVER_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/racing_test
     steps:
-      - uses: actions/checkout@v7
+      # A service container would block all the steps below until it was healthy.
+      - &start-postgres
+        name: Start Postgres
+        run: |
+          docker run -d --name racing-postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=racing_test \
+            postgres:17-alpine > "$RUNNER_TEMP/postgres.log" 2>&1 &
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           # 68 MB of Blender sources, most of the repo, that no job opens.
@@ -86,6 +94,20 @@ jobs:
       # Type-aware oxlint reads the same tsconfigs as the typecheck above.
       - run: npm run lint
       - run: npm run format:check
+      # Only the final server listens on TCP. The temporary one used for initdb
+      # would pass a socket probe and then disconnect the first test.
+      - &wait-postgres
+        name: Wait for Postgres
+        run: |
+          for attempt in {1..60}; do
+            if docker exec racing-postgres pg_isready -h 127.0.0.1 -U postgres -d racing_test 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/postgres.log"
+          docker logs racing-postgres
+          exit 1
       - run: npm test
       # e2e runs on the Vite dev server, so nothing else proves the production
       # bundles (the web client and the desktop app's relative-base build) still build.
@@ -106,18 +128,18 @@ jobs:
         run: python -m pytest rl/tests/ -v
 
   e2e:
-    name: Playwright e2e tests (${{ matrix.shard }})
+    name: Playwright e2e tests (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: needed
     if: ${{ !cancelled() && needs.needed.outputs.e2e != 'false' }}
     runs-on: ubuntu-latest
     # docs/agents/e2e-testing.md budgets 15 minutes of CI wall time for this suite.
     timeout-minutes: 15
-    # Start the real-time lap immediately. Playwright splits the remaining
-    # journeys evenly by count, including any new specs.
+    # With 19 journeys, five shards start the full lap immediately on one
+    # runner and leave the Knockout on another. No spec lists to maintain.
     strategy:
       fail-fast: false
       matrix:
-        shard: [lap, 1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     env:
       # The suite creates racing_e2e_w* databases on this server and truncates only those.
       E2E_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
@@ -126,25 +148,13 @@ jobs:
       # at four browsers so rendering doesn't starve the other tests.
       E2E_WORKERS: "2"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          # 68 MB of Blender sources, most of the repo, that no job opens.
-          sparse-checkout: |
-            /*
-            !*.blend
-          sparse-checkout-cone-mode: false
+      - *start-postgres
+      - *checkout
       - uses: ./.github/actions/setup-tests
         with:
           browser: "true"
-      - name: Run browser journeys
-        run: |
-          lap='drive-lap\.spec\.ts'
-          if [[ "${{ matrix.shard }}" == lap ]]; then
-            npm run test:e2e -- --grep "$lap"
-          else
-            npm run test:e2e -- --grep-invert "$lap" --shard="${{ matrix.shard }}/$((${{ strategy.job-total }} - 1))"
-          fi
+      - *wait-postgres
+      - run: npm run test:e2e -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
