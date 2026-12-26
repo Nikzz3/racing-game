@@ -36,6 +36,10 @@ def put(dst, at, sound, gain=1.0, pan=0.0):
     if sound.ndim == 1:
         a = (pan + 1) * np.pi / 4
         sound = np.stack([sound * np.cos(a), sound * np.sin(a)]) * 1.2
+    elif pan:
+        # Equal-power stereo balance. At centre both channels keep unity gain.
+        a = (pan + 1) * np.pi / 4
+        sound = sound * (np.sqrt(2) * np.array([[np.cos(a)], [np.sin(a)]]))
     n = min(sound.shape[1], dst.shape[1] - at)
     dst[:, at:at + n] += (sound[:, :n] * gain).astype(np.float32)
 
